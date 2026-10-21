@@ -1,8 +1,8 @@
 {
-  "name": "invisible-skills-trading-terminal",
+  "name": "invisible-edge",
   "version": "2.0.0",
   "private": true,
-  "description": "Invisible Skills Trading Terminal: live charts, bar replay and paper trading",
+  "description": "Invisible Edge by Invisible Skills: live charts, bar replay and paper trading",
   "scripts": {
     "dev": "next dev",
     "build": "next build",

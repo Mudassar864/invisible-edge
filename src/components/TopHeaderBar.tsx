@@ -56,7 +56,7 @@ export default function TopHeaderBar({
         href="https://www.invisibleskillz.com/"
         target="_blank"
         rel="noopener noreferrer"
-        title="Invisible Skills — Forex Trading Academy"
+        title="Invisible Edge by Invisible Skills — Forex Trading Academy"
       >
         <span className="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -64,7 +64,7 @@ export default function TopHeaderBar({
             <path d="M15 7h6v6" />
           </svg>
         </span>
-        <span className="brand-name">Invisible Skills</span>
+        <span className="brand-name">Invisible Edge</span>
       </a>
 
       <div className="group group-symbol">

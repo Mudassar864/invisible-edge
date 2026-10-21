@@ -1,24 +1,13 @@
 import { getHistoricalRates, instrumentMetaData } from 'dukascopy-node';
-import fs from 'fs';
+import os from 'os';
 import path from 'path';
-import { LiveTick } from '@/types/trading';
+import { TIMEFRAME_SECONDS } from '@/config/instruments';
+import { Candle, InstrumentId, LiveTick, TimeframeId } from '@/types/trading';
 
-const OUTPUT_DIR = path.resolve(process.cwd(), 'csv_exports');
-const CACHE_DIR = path.resolve(process.cwd(), '.dukascopy-cache');
-const DEFAULT_FROM_DATE = new Date('2023-01-01T00:00:00Z');
-
-export const INSTRUMENTS = [
-  'eurusd',
-  'gbpusd',
-  'usdjpy',
-  'audusd',
-  'usdcad',
-  'xauusd',
-  'usatechidxusd',
-  'usa500idxusd',
-  'btcusd',
-  'ethusd',
-];
+// Serverless filesystems are read-only except the temp dir; locally keep the cache in the project
+const CACHE_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'dukascopy-cache')
+  : path.resolve(process.cwd(), '.dukascopy-cache');
 
 const BROWSER_HEADERS: Record<string, string> = {
   'User-Agent':
@@ -39,10 +28,7 @@ function requestHost(input: RequestInfo | URL): string {
 
 // Patch global fetch once so dukascopy-node requests pass CloudFront WAF.
 // Only requests to dukascopy.com hosts get the browser headers; everything else is untouched.
-const g = globalThis as unknown as {
-  __dukascopyFetchPatched?: boolean;
-  __syncLocks?: Map<string, Promise<unknown>>;
-};
+const g = globalThis as unknown as { __dukascopyFetchPatched?: boolean };
 if (!g.__dukascopyFetchPatched) {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -57,106 +43,56 @@ if (!g.__dukascopyFetchPatched) {
   g.__dukascopyFetchPatched = true;
 }
 
-const syncLocks = g.__syncLocks || (g.__syncLocks = new Map());
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const META = instrumentMetaData as Record<string, any>;
 
-/** Serializes CSV syncs per instrument so concurrent requests never append the same bars twice. */
-function withSyncLock<T>(key: string, job: () => Promise<T>): Promise<T> {
-  const prev = syncLocks.get(key) || Promise.resolve();
-  const next = prev.catch(() => {}).then(job);
-  syncLocks.set(key, next);
-  next
-    .finally(() => {
-      if (syncLocks.get(key) === next) syncLocks.delete(key);
-    })
-    .catch(() => {});
-  return next;
+/**
+ * Native Dukascopy timeframe to download for each chart timeframe.
+ * m3 and h2 don't exist upstream, so they're aggregated from m1 / h1.
+ */
+const SOURCE_TIMEFRAME: Record<TimeframeId, 'm1' | 'm5' | 'm15' | 'm30' | 'h1' | 'h4' | 'd1'> = {
+  m1: 'm1',
+  m3: 'm1',
+  m5: 'm5',
+  m15: 'm15',
+  m30: 'm30',
+  h1: 'h1',
+  h2: 'h1',
+  h4: 'h4',
+  d1: 'd1',
+};
+
+const DAY_MS = 86_400_000;
+const MAX_CHUNKS = 5;
+
+function dataStartMs(instrument: InstrumentId): number {
+  const meta = META[instrument];
+  const start = Date.parse(meta?.startHourForTicks || meta?.startMonthForHourlyCandles || '');
+  return Number.isFinite(start) ? start : Date.parse('2010-01-01T00:00:00Z');
 }
 
-if (!fs.existsSync(OUTPUT_DIR)) {
-  fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-}
-
-export function getCsvPath(instrument: string, timeframe = 'm1'): string {
-  // Defense in depth against path traversal: ids are plain lowercase alphanumerics
-  if (!/^[a-z0-9]+$/.test(instrument) || !/^[a-z0-9]+$/.test(timeframe)) {
-    throw new Error(`Invalid instrument or timeframe: ${instrument} ${timeframe}`);
-  }
-  return path.join(OUTPUT_DIR, `${instrument}_${timeframe}.csv`);
-}
-
-export function getLastTimestampMs(filePath: string): number | null {
-  if (!fs.existsSync(filePath)) return null;
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    const stat = fs.fstatSync(fd);
-    if (stat.size === 0) return null;
-    const readSize = Math.min(512, stat.size);
-    const buffer = Buffer.alloc(readSize);
-    fs.readSync(fd, buffer, 0, readSize, stat.size - readSize);
-    const lines = buffer.toString('utf8').trim().split(/\r?\n/);
-    const lastLine = lines[lines.length - 1];
-    if (!lastLine || lastLine.startsWith('date,')) return null;
-    const unixSec = Number(lastLine.split(',')[1]);
-    return Number.isFinite(unixSec) ? unixSec * 1000 : null;
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function endsWithNewline(filePath: string): boolean {
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    const size = fs.fstatSync(fd).size;
-    if (size === 0) return true;
-    const tail = Buffer.alloc(1);
-    fs.readSync(fd, tail, 0, 1, size - 1);
-    return tail[0] === 10;
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-export function syncInstrumentToCSV(
-  instrument: string,
-  timeframe: 'm1' = 'm1'
-): Promise<{ appended: number; lastTimestampMs: number | null }> {
-  if (!INSTRUMENTS.includes(instrument)) {
-    return Promise.reject(new Error(`Unknown instrument: ${instrument}`));
-  }
-  return withSyncLock(`${instrument}_${timeframe}`, () => syncUnlocked(instrument, timeframe));
-}
-
-async function syncUnlocked(
-  instrument: string,
-  timeframe: 'm1'
-): Promise<{ appended: number; lastTimestampMs: number | null }> {
-  const toDate = new Date();
-  const filePath = getCsvPath(instrument, timeframe);
-
-  const lastTsMs = getLastTimestampMs(filePath);
-  const isIncremental = lastTsMs !== null;
-  const fromDate = isIncremental ? new Date(lastTsMs + 60_000) : DEFAULT_FROM_DATE;
-
-  if (fromDate >= toDate) {
-    return { appended: 0, lastTimestampMs: lastTsMs };
-  }
-
+async function fetchRange(
+  instrument: InstrumentId,
+  timeframe: (typeof SOURCE_TIMEFRAME)[TimeframeId],
+  fromMs: number,
+  toMs: number
+): Promise<Candle[]> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const rawData = (await (getHistoricalRates as any)({
+  const raw = (await (getHistoricalRates as any)({
     instrument,
-    dates: { from: fromDate, to: toDate },
+    dates: { from: new Date(fromMs), to: new Date(toMs) },
     timeframe,
     format: 'json',
     priceType: 'bid',
     volumes: true,
     ignoreFlats: true,
     batchSize: 10,
-    pauseBetweenBatchesMs: 500,
+    pauseBetweenBatchesMs: 50,
     useCache: true,
     cacheFolderPath: CACHE_DIR,
+    retryCount: 2,
     retryOnEmpty: false,
     failAfterRetryCount: false,
-    retryCount: 3,
   })) as Array<{
     timestamp: number;
     open: number;
@@ -164,54 +100,158 @@ async function syncUnlocked(
     low: number;
     close: number;
     volume?: number;
-  }>;
+  }> | null;
 
-  // Re-read the tail right before writing: the live feed may have appended bars
-  // while the download was in flight. Everything below is synchronous, so nothing
-  // else can write to the file between this check and the append.
-  const currentLastMs = getLastTimestampMs(filePath);
-  const appendMode = currentLastMs !== null;
-  const newBars = (rawData || []).filter(
-    bar =>
-      Number.isFinite(bar.timestamp) &&
-      Number.isFinite(bar.close) &&
-      (currentLastMs === null || bar.timestamp > currentLastMs)
-  );
-
-  if (newBars.length === 0) {
-    return { appended: 0, lastTimestampMs: currentLastMs };
+  const out: Candle[] = [];
+  for (const bar of raw || []) {
+    if (!Number.isFinite(bar.timestamp) || !Number.isFinite(bar.close)) continue;
+    out.push({
+      time: Math.floor(bar.timestamp / 1000),
+      open: bar.open,
+      high: bar.high,
+      low: bar.low,
+      close: bar.close,
+      volume: Number((bar.volume || 0).toFixed(5)),
+    });
   }
-
-  const csvRows = newBars
-    .map(bar => {
-      const dateStr = new Date(bar.timestamp).toISOString();
-      const unixSec = Math.floor(bar.timestamp / 1000);
-      return `${dateStr},${unixSec},${bar.open},${bar.high},${bar.low},${bar.close},${bar.volume || 0}`;
-    })
-    .join('\n');
-
-  if (appendMode) {
-    fs.appendFileSync(filePath, (endsWithNewline(filePath) ? '' : '\n') + csvRows + '\n');
-  } else {
-    const csvHeader = 'date,timestamp,open,high,low,close,volume\n';
-    // Write to a temp file then rename so a crash never leaves a half-written CSV
-    const tmpPath = `${filePath}.tmp`;
-    fs.writeFileSync(tmpPath, csvHeader + csvRows + '\n');
-    fs.renameSync(tmpPath, filePath);
-  }
-
-  const latestTs = newBars[newBars.length - 1].timestamp;
-  return { appended: newBars.length, lastTimestampMs: latestTs };
+  return out;
 }
 
-export async function downloadAllToCSV(): Promise<void> {
-  for (const instrument of INSTRUMENTS) {
-    try {
-      await syncInstrumentToCSV(instrument, 'm1');
-    } catch (err) {
-      console.error(`Error syncing ${instrument}:`, err);
+function aggregate(bars: Candle[], bucketSec: number): Candle[] {
+  const out: Candle[] = [];
+  let cur: Candle | null = null;
+  for (const bar of bars) {
+    const bucket = Math.floor(bar.time / bucketSec) * bucketSec;
+    if (!cur || cur.time !== bucket) {
+      if (cur) out.push(cur);
+      cur = { ...bar, time: bucket };
+    } else {
+      if (bar.high > cur.high) cur.high = bar.high;
+      if (bar.low < cur.low) cur.low = bar.low;
+      cur.close = bar.close;
+      cur.volume += bar.volume;
     }
   }
+  if (cur) out.push(cur);
+  for (const bar of out) bar.volume = Number(bar.volume.toFixed(5));
+  return out;
+}
+
+function sortedUnique(bars: Candle[]): Candle[] {
+  bars.sort((a, b) => a.time - b.time);
+  const out: Candle[] = [];
+  for (const bar of bars) {
+    if (out.length && out[out.length - 1].time === bar.time) out[out.length - 1] = bar;
+    else out.push(bar);
+  }
+  return out;
+}
+
+/**
+ * Walks backwards from `endMs` in growing chunks until `need` source bars are collected
+ * (markets close on weekends/holidays, so a fixed span isn't enough).
+ */
+async function fetchBackward(
+  instrument: InstrumentId,
+  timeframe: TimeframeId,
+  endMs: number,
+  need: number
+): Promise<{ bars: Candle[]; reachedStart: boolean }> {
+  const source = SOURCE_TIMEFRAME[timeframe];
+  const sourceMs = TIMEFRAME_SECONDS[source] * 1000;
+  const startMs = dataStartMs(instrument);
+  let span = Math.max(need * sourceMs * 1.5, source === 'd1' ? 30 * DAY_MS : 3 * DAY_MS);
+  let end = endMs;
+  let bars: Candle[] = [];
+
+  for (let i = 0; i < MAX_CHUNKS && bars.length < need && end > startMs; i++) {
+    const from = Math.max(startMs, end - span);
+    const chunk = await fetchRange(instrument, source, from, end);
+    bars = chunk.concat(bars);
+    end = from;
+    span *= 2;
+  }
+  return { bars: sortedUnique(bars), reachedStart: end <= startMs };
+}
+
+export async function getCandleWindow(
+  instrument: InstrumentId,
+  timeframe: TimeframeId,
+  {
+    before = null,
+    around = null,
+    limit = 300,
+  }: { before?: number | null; around?: number | null; limit?: number } = {}
+) {
+  const bucketSec = TIMEFRAME_SECONDS[timeframe];
+  const sourceSec = TIMEFRAME_SECONDS[SOURCE_TIMEFRAME[timeframe]];
+  const perBar = Math.max(1, Math.round(bucketSec / sourceSec));
+  const safeLimit = Math.min(5000, Math.max(1, limit));
+  const now = Date.now();
+
+  // For "around", keep ~40% of the window after the target time
+  let endMs = before != null ? before * 1000 : now;
+  if (around != null) {
+    endMs = Math.min(now, (around + Math.ceil(safeLimit * 0.4) * bucketSec * 1.5) * 1000);
+  }
+
+  const need = safeLimit * perBar + perBar;
+  const { bars, reachedStart } = await fetchBackward(instrument, timeframe, endMs, need);
+
+  let candles = perBar > 1 || bucketSec !== sourceSec ? aggregate(bars, bucketSec) : bars;
+  if (before != null) candles = candles.filter(bar => bar.time < before);
+  // Drop a leading bucket that only has part of its source bars
+  if (perBar > 1 && candles.length > 1 && bars.length && bars[0].time !== candles[0].time) {
+    candles.shift();
+  }
+
+  // Hourly/daily source files only cover completed periods: rebuild the still-forming
+  // bar(s) from minute data so the latest candle has its true open/high/low.
+  const source = SOURCE_TIMEFRAME[timeframe];
+  if (before == null && around == null && sourceSec >= 3600 && bars.length) {
+    const tailFromMs = (bars[bars.length - 1].time + sourceSec) * 1000;
+    if (tailFromMs < now) {
+      try {
+        const tail = aggregate(await fetchRange(instrument, 'm1', tailFromMs, now), bucketSec);
+        for (const bar of tail) {
+          const last = candles[candles.length - 1];
+          if (last && bar.time === last.time) {
+            last.high = Math.max(last.high, bar.high);
+            last.low = Math.min(last.low, bar.low);
+            last.close = bar.close;
+            last.volume = Number((last.volume + bar.volume).toFixed(5));
+          } else if (!last || bar.time > last.time) {
+            candles.push(bar);
+          }
+        }
+      } catch (err) {
+        console.warn(`[dukascopy] could not build forming ${source} bar for ${instrument}:`, err);
+      }
+    }
+  }
+
+  let hasMore = !reachedStart;
+  if (candles.length > safeLimit) {
+    if (around != null) {
+      const cIdx = candles.findIndex(c => c.time >= around);
+      const center = cIdx === -1 ? candles.length - 1 : cIdx;
+      const s = Math.max(0, Math.min(candles.length - safeLimit, center - Math.floor(safeLimit / 2)));
+      candles = candles.slice(s, s + safeLimit);
+    } else {
+      candles = candles.slice(-safeLimit);
+    }
+    hasMore = true;
+  }
+
+  return {
+    instrument,
+    timeframe,
+    returnedBars: candles.length,
+    hasMore,
+    firstTime: candles.length ? candles[0].time : null,
+    lastTime: candles.length ? candles[candles.length - 1].time : null,
+    candles,
+  };
 }
 
 function getPriceScale(multiplier: number): number {
@@ -221,14 +261,18 @@ function getPriceScale(multiplier: number): number {
   return Math.max(0, decimalPlaces - exponent);
 }
 
-export async function fetchLiveTicks(instrument: string, fromMs: number): Promise<LiveTick[]> {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const meta = (instrumentMetaData as Record<string, any>)[instrument];
+/** Decodes Dukascopy's delta-encoded live tick feed for everything after `fromMs`. */
+export async function fetchLiveTicks(instrument: InstrumentId, fromMs: number): Promise<LiveTick[]> {
+  const meta = META[instrument];
   if (!meta) throw new Error(`Unknown instrument: ${instrument}`);
 
-  const url = `https://jetta.dukascopy.com/v1/ticks/${meta.code}?from=${fromMs}`;
-  const res = await fetch(url, { headers: BROWSER_HEADERS, cache: 'no-store' });
-  if (!res.ok) return [];
+  const url = `https://jetta.dukascopy.com/v1/ticks/${encodeURIComponent(meta.code)}?from=${Math.floor(fromMs)}`;
+  const res = await fetch(url, {
+    headers: BROWSER_HEADERS,
+    cache: 'no-store',
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) throw new Error(`Dukascopy live feed responded ${res.status}`);
 
   const data = await res.json();
   if (!data || !Array.isArray(data.times) || data.times.length === 0) {
@@ -248,7 +292,7 @@ export async function fetchLiveTicks(instrument: string, fromMs: number): Promis
     const ask = Number((askUnits * data.multiplier).toFixed(scale));
     const bid = Number((bidUnits * data.multiplier).toFixed(scale));
     const bidVolume = Number(((data.bidVolumes[i] || 0) / 1e6).toFixed(5));
-    ticks.push({ timestamp, ask, bid, bidVolume });
+    if (timestamp > fromMs) ticks.push({ timestamp, ask, bid, bidVolume });
   }
   return ticks;
 }

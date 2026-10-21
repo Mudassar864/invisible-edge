@@ -23,6 +23,7 @@ import {
   DrawingItem,
   DrawingPoint,
   InstrumentId,
+  LiveTick,
   OrderSide,
   OrderType,
   PaperAccountState,
@@ -255,7 +256,7 @@ export default function TradingTerminal() {
   const olderFailedAtRef = useRef(0);
   const latestBarRef = useRef<Candle | null>(null);
   const isHoveringCrosshairRef = useRef(false);
-  const liveEventSourceRef = useRef<EventSource | null>(null);
+  const liveStopRef = useRef<(() => void) | null>(null);
   const lastBidValueRef = useRef<number | null>(null);
   const currentBidRef = useRef<number | null>(null);
   const currentAskRef = useRef<number | null>(null);
@@ -1777,9 +1778,9 @@ export default function TradingTerminal() {
     }
     setDrawingsCount(drawingsRef.current.length);
 
-    if (liveEventSourceRef.current) {
-      liveEventSourceRef.current.close();
-      liveEventSourceRef.current = null;
+    if (liveStopRef.current) {
+      liveStopRef.current();
+      liveStopRef.current = null;
     }
 
     // If user is in Replay mode and changes timeframe, pause timer & fetch enough bars to cover the replay timestamp!
@@ -1865,63 +1866,109 @@ export default function TradingTerminal() {
           }
         }
 
-        // Start 1-second SSE stream (unless this effect was torn down while we were fetching)
+        // Start the 1-second live poll (unless this effect was torn down while we were fetching)
         if (gen !== loadGenRef.current) return;
-        const liveParams = new URLSearchParams({ instrument, timeframe });
-        const es = new EventSource(`/api/live?${liveParams}`);
-        liveEventSourceRef.current = es;
-        es.onerror = () => setLiveOnline(false);
-        es.onmessage = event => {
-          let msg: {
-            type?: string;
-            candle?: Candle;
-            tick?: { bid: number; ask: number; timestamp: number };
-          };
+        const bucketSec = TIMEFRAME_SECONDS[timeframe];
+        let lastTickMs: number | null = null;
+        let failures = 0;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        let stopped = false;
+        const controller = new AbortController();
+
+        // Folds ticks into the forming candle of the current timeframe
+        const applyTicks = (ticks: LiveTick[]): Candle | null => {
+          const list = candlesRef.current;
+          let touched: Candle | null = null;
+          for (const t of ticks) {
+            const bucket = Math.floor(t.timestamp / 1000 / bucketSec) * bucketSec;
+            const last = list[list.length - 1];
+            if (!last || bucket > last.time) {
+              touched = { time: bucket, open: t.bid, high: t.bid, low: t.bid, close: t.bid, volume: t.bidVolume };
+              list.push(touched);
+            } else if (bucket === last.time) {
+              touched = {
+                ...last,
+                high: Math.max(last.high, t.bid),
+                low: Math.min(last.low, t.bid),
+                close: t.bid,
+                volume: Number((last.volume + t.bidVolume).toFixed(5)),
+              };
+              list[list.length - 1] = touched;
+            }
+          }
+          return touched;
+        };
+
+        const schedule = (ms: number) => {
+          if (!stopped) timer = setTimeout(poll, ms);
+        };
+
+        const poll = async () => {
+          if (stopped) return;
+          if (document.visibilityState === 'hidden') {
+            schedule(1000);
+            return;
+          }
           try {
-            msg = JSON.parse(event.data);
-          } catch {
-            return;
-          }
-          if (msg.type === 'error') {
-            setLiveOnline(false);
-            return;
-          }
-          setLiveOnline(true);
-          if (msg.candle) {
-            const c = msg.candle as Candle;
-            const list = candlesRef.current;
-            if (!list.length || c.time > list[list.length - 1].time) list.push(c);
-            else if (c.time === list[list.length - 1].time) list[list.length - 1] = c;
+            const qs = new URLSearchParams({ instrument });
+            if (lastTickMs != null) qs.set('since', String(lastTickMs));
+            const res = await fetch(`/api/live?${qs}`, { cache: 'no-store', signal: controller.signal });
+            if (!res.ok) throw new Error(`Live feed ${res.status}`);
+            const data = (await res.json()) as { ticks?: LiveTick[] };
+            if (stopped || gen !== loadGenRef.current) return;
+            failures = 0;
+            setLiveOnline(true);
 
-            if (replayRef.current.mode === 'off' || replayRef.current.mode === 'pick') {
-              candleSeriesRef.current?.update({ ...c, time: c.time as Time });
-              volumeSeriesRef.current?.update(volPoint(c));
-              latestBarRef.current = c;
-              if (!isHoveringCrosshairRef.current) setLegendBar(c);
-              drawAll();
-            }
-          }
-          if (msg.tick) {
-            const { bid, ask, timestamp } = msg.tick;
-            if (replayRef.current.mode === 'off' || replayRef.current.mode === 'pick') {
-              currentBidRef.current = bid;
-              currentAskRef.current = ask;
-              setBidPrice(bid);
-              setAskPrice(ask);
-              setTickTimeText(new Date(timestamp).toISOString().slice(11, 23) + ' UTC');
-
-              if (lastBidValueRef.current !== null && bid !== lastBidValueRef.current) {
-                setBidFlashClass(
-                  bid > lastBidValueRef.current ? 'tick-flash-up' : 'tick-flash-down'
-                );
-                setTimeout(() => setBidFlashClass(''), 350);
+            const ticks = (data.ticks || []).filter(t => lastTickMs == null || t.timestamp > lastTickMs);
+            if (ticks.length) {
+              lastTickMs = ticks[ticks.length - 1].timestamp;
+              const candle = applyTicks(ticks);
+              const live = replayRef.current.mode === 'off' || replayRef.current.mode === 'pick';
+              if (live) {
+                if (candle) {
+                  candleSeriesRef.current?.update({ ...candle, time: candle.time as Time });
+                  volumeSeriesRef.current?.update(volPoint(candle));
+                  latestBarRef.current = candle;
+                  if (!isHoveringCrosshairRef.current) setLegendBar(candle);
+                }
+                const { bid, ask, timestamp } = ticks[ticks.length - 1];
+                currentBidRef.current = bid;
+                currentAskRef.current = ask;
+                setBidPrice(bid);
+                setAskPrice(ask);
+                setTickTimeText(new Date(timestamp).toISOString().slice(11, 23) + ' UTC');
+                if (lastBidValueRef.current !== null && bid !== lastBidValueRef.current) {
+                  setBidFlashClass(bid > lastBidValueRef.current ? 'tick-flash-up' : 'tick-flash-down');
+                  setTimeout(() => setBidFlashClass(''), 350);
+                }
+                lastBidValueRef.current = bid;
+                // Check stops against every price seen since the last poll, not just the final one
+                let hi = -Infinity;
+                let lo = Infinity;
+                for (const t of ticks) {
+                  if (t.bid > hi) hi = t.bid;
+                  if (t.bid < lo) lo = t.bid;
+                }
+                evaluatePaperOrdersAndStops(instrumentRef.current, hi, lo, bid, ask);
+                drawAll();
               }
-              lastBidValueRef.current = bid;
-              evaluatePaperOrdersAndStops(instrumentRef.current, bid, bid, bid, ask);
-              drawAll();
             }
+            schedule(1000);
+          } catch (err) {
+            if (stopped || (err as Error).name === 'AbortError') return;
+            failures++;
+            setLiveOnline(false);
+            // Back off up to 15s while the provider is unreachable
+            schedule(Math.min(15_000, 1000 * 2 ** Math.min(failures, 4)));
           }
         };
+
+        liveStopRef.current = () => {
+          stopped = true;
+          controller.abort();
+          if (timer) clearTimeout(timer);
+        };
+        poll();
       } catch (err) {
         if (gen === loadGenRef.current) setRangeLabel((err as Error).message);
       } finally {
@@ -1930,11 +1977,11 @@ export default function TradingTerminal() {
     })();
 
     return () => {
-      // Invalidate this load so a still-pending fetch never opens a stream after teardown
+      // Invalidate this load so a still-pending fetch never starts polling after teardown
       if (loadGenRef.current === gen) loadGenRef.current++;
-      if (liveEventSourceRef.current) {
-        liveEventSourceRef.current.close();
-        liveEventSourceRef.current = null;
+      if (liveStopRef.current) {
+        liveStopRef.current();
+        liveStopRef.current = null;
       }
       setLiveOnline(false);
     };

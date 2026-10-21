@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isInstrumentId, isTimeframeId } from '@/config/instruments';
-import { getCandlesWithOptionalSync } from '@/lib/server/liveHub';
+import { getCandleWindow } from '@/lib/server/dukascopy';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+// Deep history requests can fan out into many upstream downloads
+export const maxDuration = 60;
+
+const SETTLED_AFTER_SEC = 2 * 86_400;
 
 function parseTime(value: string | null): number | null {
   if (value == null || value === '') return null;
@@ -29,22 +33,20 @@ export async function GET(req: NextRequest) {
   const around = parseTime(searchParams.get('around'));
 
   try {
-    const data = await getCandlesWithOptionalSync(
-      instrument,
-      timeframe,
-      limit,
-      before == null && around == null,
-      before,
-      around
-    );
-    return NextResponse.json(data, { headers: { 'Cache-Control': 'no-store' } });
+    const data = await getCandleWindow(instrument, timeframe, { before, around, limit });
+    // Windows that end well in the past never change, so the CDN can keep them for a long time
+    const nowSec = Date.now() / 1000;
+    const anchor = before ?? around;
+    const settled = anchor != null && nowSec - anchor > SETTLED_AFTER_SEC;
+    const cacheControl = settled
+      ? 'public, s-maxage=86400, stale-while-revalidate=604800'
+      : 'public, s-maxage=15, stale-while-revalidate=60';
+    return NextResponse.json(data, { headers: { 'Cache-Control': cacheControl } });
   } catch (err) {
     console.error(`[api/candles] ${instrument} ${timeframe}:`, err);
-    const message = (err as Error).message || 'Failed to load candles';
-    const status = /not found/i.test(message) ? 404 : 500;
     return NextResponse.json(
-      { error: status === 404 ? message : 'Failed to load candles' },
-      { status }
+      { error: 'Failed to load candles from the data provider' },
+      { status: 502, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 }

@@ -1,0 +1,12 @@
+node_modules
+.next
+csv_exports
+.dukascopy-cache
+.claude
+*.tsbuildinfo
+.env*
+# Legacy CSV-era scripts, not used by the deployed app
+server.js
+candle_window.js
+resample_m1.js
+download_all_csv.js

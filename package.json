@@ -1,8 +1,8 @@
 {
-  "name": "trading-backtest-nextjs",
+  "name": "invisible-skills-trading-terminal",
   "version": "2.0.0",
   "private": true,
-  "description": "Scalable Next.js TradingView Lightweight Charts & Paper Trading Terminal powered by Dukascopy",
+  "description": "Invisible Skills Trading Terminal: live charts, bar replay and paper trading",
   "scripts": {
     "dev": "next dev",
     "build": "next build",

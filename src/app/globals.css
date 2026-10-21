@@ -1617,3 +1617,41 @@ table.paper-table tr:hover td {
   filter: brightness(1.08);
 }
 
+
+/* Invisible Skills brand mark */
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  padding: 0 10px 0 2px;
+  margin-right: 2px;
+  border-right: 1px solid var(--border);
+  color: var(--text-heading);
+  text-decoration: none;
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.brand-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--up);
+  color: #fff;
+}
+.brand-mark svg {
+  width: 15px;
+  height: 15px;
+}
+@media (max-width: 640px) {
+  .brand-name {
+    display: none;
+  }
+  .brand {
+    padding-right: 6px;
+  }
+}

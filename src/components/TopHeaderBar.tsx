@@ -51,6 +51,22 @@ export default function TopHeaderBar({
 }: TopHeaderBarProps) {
   return (
     <header className="top-bar">
+      <a
+        className="brand"
+        href="https://www.invisibleskillz.com/"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="Invisible Skills — Forex Trading Academy"
+      >
+        <span className="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 17l6-6 4 4 8-8" />
+            <path d="M15 7h6v6" />
+          </svg>
+        </span>
+        <span className="brand-name">Invisible Skills</span>
+      </a>
+
       <div className="group group-symbol">
         <select
           value={instrument}

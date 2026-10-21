@@ -42,6 +42,24 @@ const PAPER_STORAGE_KEY = 'tv_paper_trading_v1';
 const BOX_TOOLS = new Set(['rect', 'ellipse', 'measure', 'fib']);
 const RR_TOOLS = new Set(['longpos', 'shortpos']);
 
+// Interactive pieces of paper-trading lines on the chart
+type TradeOwner = 'pos' | 'ord';
+type TradeTagKind =
+  | 'entry'
+  | 'order'
+  | 'tp'
+  | 'sl'
+  | 'add-tp'
+  | 'add-sl'
+  | 'remove-tp'
+  | 'remove-sl'
+  | 'edit';
+interface TradeHit {
+  kind: TradeTagKind;
+  owner: TradeOwner;
+  id: string;
+}
+
 function newId(prefix: string): string {
   const rand =
     typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -304,16 +322,18 @@ export default function TradingTerminal() {
   const brushingRef = useRef(false);
   const hoverRef = useRef<DrawingPoint | null>(null);
 
-  const paperTagRectsRef = useRef<
-    Array<{
-      kind: 'tp' | 'sl' | 'order' | 'entry';
-      id: string;
-      x: number;
-      y: number;
-      w: number;
-      h: number;
-    }>
-  >([]);
+  const paperTagRectsRef = useRef<Array<TradeHit & { x: number; y: number; w: number; h: number }>>(
+    []
+  );
+  // Position / pending order selected on the chart (shows TP, SL and edit buttons on its line)
+  const selectedTradeRef = useRef<{ owner: TradeOwner; id: string } | null>(null);
+  // TP/SL level being dragged: drawn at this price until dropped
+  const levelGhostRef = useRef<{
+    owner: TradeOwner;
+    id: string;
+    kind: 'tp' | 'sl';
+    price: number;
+  } | null>(null);
 
   const dragRef = useRef<{
     id?: string;
@@ -322,7 +342,7 @@ export default function TradingTerminal() {
     rrRole?: RRHandle['role'];
     anchor?: DrawingPoint;
     points?: DrawingPoint[];
-    paperLine?: { kind: 'tp' | 'sl' | 'order' | 'entry'; id: string; pressY: number; moved: boolean };
+    paperLine?: TradeHit & { pressY: number; moved: boolean };
   } | null>(null);
 
   const replayRef = useRef<{
@@ -473,6 +493,41 @@ export default function TradingTerminal() {
         : price < ref;
     },
     [currentQuotes]
+  );
+
+  /** Whether a TP/SL price is acceptable for a position (vs market) or pending order (vs its price). */
+  const isValidTradeLevel = useCallback(
+    (owner: TradeOwner, id: string, kind: 'tp' | 'sl', price: number): boolean => {
+      const cur = paperRef.current;
+      if (owner === 'pos') {
+        const pos = cur.positions.find(p => p.id === id);
+        return !!pos && isValidExitLevel(pos, kind, price);
+      }
+      const ord = cur.orders.find(o => o.id === id);
+      if (!ord || !(price > 0)) return false;
+      const isLong = ord.side === 'buy';
+      return kind === 'tp'
+        ? isLong
+          ? price > ord.price
+          : price < ord.price
+        : isLong
+        ? price < ord.price
+        : price > ord.price;
+    },
+    [isValidExitLevel]
+  );
+
+  /** Sets (or clears with null) the TP/SL of a position or pending order. */
+  const commitTradeLevel = useCallback(
+    (owner: TradeOwner, id: string, kind: 'tp' | 'sl', price: number | null) => {
+      const cur = paperRef.current;
+      savePaper(
+        owner === 'pos'
+          ? { ...cur, positions: cur.positions.map(p => (p.id === id ? { ...p, [kind]: price } : p)) }
+          : { ...cur, orders: cur.orders.map(o => (o.id === id ? { ...o, [kind]: price } : o)) }
+      );
+    },
+    [savePaper]
   );
 
   const activeBars = useCallback(() => {
@@ -789,28 +844,29 @@ export default function TradingTerminal() {
     ctx.clip();
     ctx.font = 'bold 11px ui-monospace, SFMono-Regular, Menlo, monospace';
 
+    const tagFont = 'bold 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+
+    /** Horizontal level line with a price tag at the right edge; returns the tag's left x and line y. */
     const drawTagLine = (
       price: number,
       color: string,
       text: string,
-      dashed = false,
-      dragMeta?: { kind: 'tp' | 'sl' | 'order' | 'entry'; id: string }
-    ) => {
+      opts: { dashed?: boolean; width?: number; icon?: string } = {},
+      hit?: TradeHit
+    ): { left: number; y: number } | null => {
       const y = yForPrice(price);
-      if (y == null || y < 0 || y > pane.h) return;
+      if (y == null || y < 0 || y > pane.h) return null;
       ctx.save();
+      ctx.font = tagFont;
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.4;
-      ctx.setLineDash(dashed ? [5, 4] : []);
+      ctx.lineWidth = opts.width ?? 1.4;
+      ctx.setLineDash(opts.dashed ? [5, 4] : []);
       ctx.beginPath();
       ctx.moveTo(0, y);
       ctx.lineTo(pane.w, y);
       ctx.stroke();
 
-      const isDark = themeRef.current === 'dark';
-      // ✎ = click to edit the position, ⇅ = drag to move the level
-      const icon = dragMeta?.kind === 'entry' ? '✎' : '⇅';
-      const labelText = dragMeta ? `${icon} ${text}` : text;
+      const labelText = opts.icon ? `${opts.icon} ${text}` : text;
       const tw = ctx.measureText(labelText).width + 14;
       const tx = Math.max(12, pane.w - tw - 8);
       const ty = y - 10;
@@ -818,20 +874,32 @@ export default function TradingTerminal() {
       ctx.fillRect(tx, ty, tw, 20);
       ctx.strokeStyle = color;
       ctx.setLineDash([]);
-      ctx.strokeRect(tx, ty, tw, 20);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(tx + 0.5, ty + 0.5, tw - 1, 19);
       ctx.fillStyle = color;
       ctx.fillText(labelText, tx + 7, y + 4);
       ctx.restore();
+      if (hit) paperTagRectsRef.current.push({ ...hit, x: tx, y: ty, w: tw, h: 20 });
+      return { left: tx, y };
+    };
 
-      if (dragMeta) {
-        paperTagRectsRef.current.push({
-          ...dragMeta,
-          x: tx,
-          y: ty,
-          w: tw,
-          h: 20,
-        });
-      }
+    /** Small solid button drawn on a line, ending at rightX; returns its left x. */
+    const lineButton = (label: string, rightX: number, y: number, bg: string, hit: TradeHit) => {
+      ctx.save();
+      ctx.font = tagFont;
+      const w = Math.max(24, ctx.measureText(label).width + 14);
+      const left = rightX - w;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') ctx.roundRect(left, y - 10, w, 20, 3);
+      else ctx.rect(left, y - 10, w, 20);
+      ctx.fillStyle = bg;
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.fillText(label, left + w / 2, y + 4);
+      ctx.restore();
+      paperTagRectsRef.current.push({ ...hit, x: left, y: y - 10, w, h: 20 });
+      return left;
     };
 
     const inst = instrumentRef.current;
@@ -845,48 +913,121 @@ export default function TradingTerminal() {
       ? curReplayBar.close
       : (currentBidRef.current ?? latestBarRef.current?.close ?? 0);
 
+    const meta = PRECISION_MAP[inst];
+    const pip = meta?.pipSize || 0.0001;
+    const pipLabel = meta?.pipLabel || 'pips';
+    const sel = selectedTradeRef.current;
+    const ghost = levelGhostRef.current;
+    const TP_COLOR = '#26de81';
+    const SL_COLOR = '#ff6b78';
+    const INVALID_COLOR = '#787b86';
+
+    /** Draws the TP and SL lines of a position/order (or the level being dragged) and their remove buttons. */
+    const drawLevels = (
+      owner: TradeOwner,
+      id: string,
+      side: OrderSide,
+      lots: number,
+      refPrice: number,
+      levels: { tp: number | null; sl: number | null },
+      selected: boolean
+    ) => {
+      const isLong = side === 'buy';
+      for (const kind of ['tp', 'sl'] as const) {
+        const g = ghost && ghost.owner === owner && ghost.id === id && ghost.kind === kind ? ghost : null;
+        const price = g ? g.price : levels[kind];
+        if (price == null) continue;
+        const valid = g ? isValidTradeLevel(owner, id, kind, price) : true;
+        const pnl = calcPositionPnl(
+          {
+            id,
+            instrument: inst,
+            side,
+            lots,
+            entryPrice: refPrice,
+            lastPrice: refPrice,
+            tp: null,
+            sl: null,
+            openTime: 0,
+          },
+          price
+        );
+        const pips = ((price - refPrice) * (isLong ? 1 : -1)) / pip;
+        const text = `${kind.toUpperCase()} ${formatPrice(price)} · ${pips >= 0 ? '+' : ''}${pips.toFixed(1)} ${pipLabel} · ${fmtMoney(pnl)}${valid ? '' : ' · invalid'}`;
+        const color = valid ? (kind === 'tp' ? TP_COLOR : SL_COLOR) : INVALID_COLOR;
+        const drawn = drawTagLine(
+          price,
+          color,
+          text,
+          { dashed: true, width: g ? 1.6 : 1.2, icon: '⇅' },
+          { kind, owner, id }
+        );
+        if (drawn && selected && !g) {
+          lineButton('×', drawn.left - 4, drawn.y, kind === 'tp' ? '#089981' : '#f23645', {
+            kind: kind === 'tp' ? 'remove-tp' : 'remove-sl',
+            owner,
+            id,
+          });
+        }
+      }
+    };
+
+    /** TP / SL "drag me" buttons on a selected line for levels that aren't set yet. */
+    const drawAddButtons = (
+      owner: TradeOwner,
+      id: string,
+      levels: { tp: number | null; sl: number | null },
+      rightX: number,
+      y: number
+    ) => {
+      let x = rightX;
+      for (const kind of ['sl', 'tp'] as const) {
+        const dragging = ghost && ghost.owner === owner && ghost.id === id && ghost.kind === kind;
+        if (levels[kind] != null || dragging) continue;
+        x =
+          lineButton(kind.toUpperCase(), x, y, kind === 'tp' ? '#089981' : '#f23645', {
+            kind: kind === 'tp' ? 'add-tp' : 'add-sl',
+            owner,
+            id,
+          }) - 4;
+      }
+    };
+
     for (const pos of paperRef.current.positions) {
       if (pos.instrument !== inst) continue;
+      const isSel = sel?.owner === 'pos' && sel.id === pos.id;
       const pnl = calcPositionPnl(pos, currentPrice);
       const col = pos.side === 'buy' ? '#089981' : '#f23645';
-      drawTagLine(
+      drawLevels('pos', pos.id, pos.side, pos.lots, pos.entryPrice, pos, isSel);
+      const entry = drawTagLine(
         pos.entryPrice,
         col,
         `${pos.side.toUpperCase()} ${pos.lots} @ ${formatPrice(pos.entryPrice)} | ${fmtMoney(pnl)}`,
-        false,
-        { kind: 'entry', id: pos.id }
+        { width: isSel ? 2.2 : 1.4 },
+        { kind: 'entry', owner: 'pos', id: pos.id }
       );
-      if (pos.tp) {
-        const tpPnl = calcPositionPnl(pos, pos.tp);
-        drawTagLine(
-          pos.tp,
-          '#26de81',
-          `TP @ ${formatPrice(pos.tp)} (${fmtMoney(tpPnl)})`,
-          true,
-          { kind: 'tp', id: pos.id }
-        );
-      }
-      if (pos.sl) {
-        const slPnl = calcPositionPnl(pos, pos.sl);
-        drawTagLine(
-          pos.sl,
-          '#ff6b78',
-          `SL @ ${formatPrice(pos.sl)} (${fmtMoney(slPnl)})`,
-          true,
-          { kind: 'sl', id: pos.id }
-        );
+      if (entry && isSel) {
+        const editLeft = lineButton('✎', entry.left - 4, entry.y, '#434651', {
+          kind: 'edit',
+          owner: 'pos',
+          id: pos.id,
+        });
+        drawAddButtons('pos', pos.id, pos, editLeft - 4, entry.y);
       }
     }
 
     for (const ord of paperRef.current.orders) {
       if (ord.instrument !== inst) continue;
-      drawTagLine(
+      const isSel = sel?.owner === 'ord' && sel.id === ord.id;
+      drawLevels('ord', ord.id, ord.side, ord.lots, ord.price, ord, isSel);
+      const line = drawTagLine(
         ord.price,
         '#f2b94b',
         `${ord.side.toUpperCase()} ${ord.type.toUpperCase()} ${ord.lots} @ ${formatPrice(ord.price)}`,
-        true,
-        { kind: 'order', id: ord.id }
+        { dashed: true, width: isSel ? 2.2 : 1.4, icon: '⇅' },
+        { kind: 'order', owner: 'ord', id: ord.id }
       );
+      if (line && isSel) drawAddButtons('ord', ord.id, ord, line.left - 4, line.y);
     }
     ctx.restore();
 
@@ -1311,6 +1452,7 @@ export default function TradingTerminal() {
     getBoxHandles,
     getBoxScreenRect,
     getRRGeometry,
+    isValidTradeLevel,
     logicalForTime,
     paneSize,
   ]);
@@ -2360,12 +2502,15 @@ export default function TradingTerminal() {
     ]
   );
 
-  /** Finds the paper-trading line (its price tag, or the line itself within a few px) under the pointer. */
+  /** Finds the paper-trading button, price tag, or line (within a few px) under the pointer. */
   const hitPaperLine = useCallback(
-    (x: number, y: number): { kind: 'tp' | 'sl' | 'order' | 'entry'; id: string } | null => {
-      for (const tag of paperTagRectsRef.current) {
+    (x: number, y: number): TradeHit | null => {
+      // Buttons are registered after tags, so check newest first
+      const tags = paperTagRectsRef.current;
+      for (let i = tags.length - 1; i >= 0; i--) {
+        const tag = tags[i];
         if (x >= tag.x && x <= tag.x + tag.w && y >= tag.y && y <= tag.y + tag.h) {
-          return { kind: tag.kind, id: tag.id };
+          return { kind: tag.kind, owner: tag.owner, id: tag.id };
         }
       }
       const pane = paneSize();
@@ -2378,12 +2523,15 @@ export default function TradingTerminal() {
       const inst = instrumentRef.current;
       for (const pos of paperRef.current.positions) {
         if (pos.instrument !== inst) continue;
-        if (near(pos.tp)) return { kind: 'tp', id: pos.id };
-        if (near(pos.sl)) return { kind: 'sl', id: pos.id };
-        if (near(pos.entryPrice)) return { kind: 'entry', id: pos.id };
+        if (near(pos.tp)) return { kind: 'tp', owner: 'pos', id: pos.id };
+        if (near(pos.sl)) return { kind: 'sl', owner: 'pos', id: pos.id };
+        if (near(pos.entryPrice)) return { kind: 'entry', owner: 'pos', id: pos.id };
       }
       for (const ord of paperRef.current.orders) {
-        if (ord.instrument === inst && near(ord.price)) return { kind: 'order', id: ord.id };
+        if (ord.instrument !== inst) continue;
+        if (near(ord.tp)) return { kind: 'tp', owner: 'ord', id: ord.id };
+        if (near(ord.sl)) return { kind: 'sl', owner: 'ord', id: ord.id };
+        if (near(ord.price)) return { kind: 'order', owner: 'ord', id: ord.id };
       }
       return null;
     },
@@ -2403,40 +2551,37 @@ export default function TradingTerminal() {
 
       if (dragRef.current.paperLine) {
         const line = dragRef.current.paperLine;
-        const { kind, id } = line;
-        // Entry lines only open the position panel; others need a small move before dragging
-        if (kind === 'entry') return;
+        const { kind, id, owner } = line;
+        // Entry lines (filled price), remove and edit buttons are click-only
+        if (kind === 'entry' || kind === 'edit' || kind === 'remove-tp' || kind === 'remove-sl') return;
         if (!line.moved) {
           if (pt.y == null || Math.abs(pt.y - line.pressY) < 3) return;
           line.moved = true;
         }
         const p = PRECISION_MAP[instrumentRef.current]?.precision ?? 5;
         const rounded = Number(pt.price.toFixed(p));
-        const cur = paperRef.current;
-        let next: PaperAccountState | null = null;
-        if (kind === 'tp' || kind === 'sl') {
-          const pos = cur.positions.find(item => item.id === id);
-          // Ignore moves past the market so a level can't be dragged into an instant fill
-          if (pos && isValidExitLevel(pos, kind, rounded)) {
-            next = {
-              ...cur,
-              positions: cur.positions.map(p => (p.id === id ? { ...p, [kind]: rounded } : p)),
-            };
-          }
-        } else if (kind === 'order') {
+
+        // TP / SL (new from a TP/SL button, or an existing line): preview until dropped
+        if (kind === 'tp' || kind === 'sl' || kind === 'add-tp' || kind === 'add-sl') {
+          const level = kind === 'tp' || kind === 'add-tp' ? 'tp' : 'sl';
+          levelGhostRef.current = { owner, id, kind: level, price: rounded };
+          drawAll();
+          return;
+        }
+
+        if (kind === 'order') {
+          const cur = paperRef.current;
           const ord = cur.orders.find(item => item.id === id);
+          // Ignore moves past the market so the order can't be dragged into an instant fill
           if (ord && isValidPendingPrice(ord.side, ord.type, rounded)) {
-            next = {
+            const next = {
               ...cur,
               orders: cur.orders.map(o => (o.id === id ? { ...o, price: rounded } : o)),
             };
+            paperRef.current = next;
+            setPaper(next);
+            drawAll();
           }
-        }
-        // kind === 'entry': a filled position's entry price is history and can't be dragged
-        if (next) {
-          paperRef.current = next;
-          setPaper(next);
-          drawAll();
         }
         return;
       }
@@ -2537,10 +2682,21 @@ export default function TradingTerminal() {
       if (dragRef.current.paperLine) {
         const line = dragRef.current.paperLine;
         dragRef.current = null;
-        if (line.moved) {
+        const ghost = levelGhostRef.current;
+        levelGhostRef.current = null;
+        if (ghost && line.moved) {
+          // Drop: apply the TP/SL only where it's valid; otherwise the level snaps back
+          if (isValidTradeLevel(ghost.owner, ghost.id, ghost.kind, ghost.price)) {
+            commitTradeLevel(ghost.owner, ghost.id, ghost.kind, ghost.price);
+          }
+        } else if (line.kind === 'order' && line.moved) {
           savePaper(paperRef.current);
-        } else if (line.kind !== 'order') {
-          setPositionModal({ id: line.id, tab: 'tpsl' });
+        } else if (!line.moved) {
+          if (line.kind === 'remove-tp' || line.kind === 'remove-sl') {
+            commitTradeLevel(line.owner, line.id, line.kind === 'remove-tp' ? 'tp' : 'sl', null);
+          } else if (line.kind === 'edit' && line.owner === 'pos') {
+            setPositionModal({ id: line.id, tab: 'tpsl' });
+          }
         }
         drawAll();
         return;
@@ -2557,10 +2713,11 @@ export default function TradingTerminal() {
     };
   }, [
     mounted,
+    commitTradeLevel,
     drawAll,
     eventPoint,
-    isValidExitLevel,
     isValidPendingPrice,
+    isValidTradeLevel,
     loadOlder,
     saveDrawings,
     savePaper,
@@ -2583,6 +2740,7 @@ export default function TradingTerminal() {
       if (e.key === 'Escape') {
         setOrderModalOpen(false);
         setContextMenu(null);
+        selectedTradeRef.current = null;
         if (draftRef.current) {
           draftRef.current = null;
           draftStartPxRef.current = null;
@@ -2767,13 +2925,17 @@ export default function TradingTerminal() {
         return false;
       }
 
+      // Select the new trade so its TP / SL buttons are ready to drag out
+      const tradeId = newId(type === 'market' ? 'pos' : 'ord');
+      selectedTradeRef.current = { owner: type === 'market' ? 'pos' : 'ord', id: tradeId };
+
       if (type === 'market') {
         savePaper({
           ...cur,
           positions: [
             ...cur.positions,
             {
-              id: newId('pos'),
+              id: tradeId,
               instrument: inst,
               side,
               lots: qty,
@@ -2791,7 +2953,7 @@ export default function TradingTerminal() {
           orders: [
             ...cur.orders,
             {
-              id: newId('ord'),
+              id: tradeId,
               instrument: inst,
               side,
               type,
@@ -3113,7 +3275,12 @@ export default function TradingTerminal() {
 
               const lineHover = hitPaperLine(x, y);
               if (lineHover) {
-                setHoverCursor(lineHover.kind === 'entry' ? 'pointer' : 'ns-resize');
+                const k = lineHover.kind;
+                setHoverCursor(
+                  k === 'tp' || k === 'sl' || k === 'order' || k === 'add-tp' || k === 'add-sl'
+                    ? 'ns-resize'
+                    : 'pointer'
+                );
                 return;
               }
 
@@ -3156,13 +3323,22 @@ export default function TradingTerminal() {
               const x = e.clientX - rect.left;
               const y = e.clientY - rect.top;
 
-              // Click a trade line to edit TP/SL; drag a TP/SL/order line to move it
+              // Click a trade line to select it (shows TP / SL buttons to drag out);
+              // drag TP / SL / order lines to move them
               const lineHit = hitPaperLine(x, y);
               if (lineHit) {
                 e.preventDefault();
                 e.stopPropagation();
+                if (['entry', 'order', 'tp', 'sl'].includes(lineHit.kind)) {
+                  selectedTradeRef.current = { owner: lineHit.owner, id: lineHit.id };
+                }
                 dragRef.current = { paperLine: { ...lineHit, pressY: y, moved: false } };
+                drawAll();
                 return;
+              }
+              if (selectedTradeRef.current) {
+                selectedTradeRef.current = null;
+                drawAll();
               }
 
               // 2. Check if clicking a drawing or its resize handles

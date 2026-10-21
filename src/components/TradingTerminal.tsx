@@ -42,6 +42,13 @@ const PAPER_STORAGE_KEY = 'tv_paper_trading_v1';
 const BOX_TOOLS = new Set(['rect', 'ellipse', 'measure', 'fib']);
 const RR_TOOLS = new Set(['longpos', 'shortpos']);
 
+/**
+ * When false, trades ignore the bid/ask spread: buys and sells both fill, close and
+ * trigger at the chart (bid) price, so a new trade starts at exactly $0.00 P&L.
+ * The header still shows the live market bid / ask / spread for information.
+ */
+const TRADE_WITH_SPREAD = false;
+
 // Interactive pieces of paper-trading lines on the chart
 type TradeOwner = 'pos' | 'ord';
 type TradeTagKind =
@@ -455,7 +462,9 @@ export default function TradingTerminal() {
     const fallback = latestBarRef.current?.close ?? null;
     return {
       bid: currentBidRef.current ?? fallback,
-      ask: currentAskRef.current ?? currentBidRef.current ?? fallback,
+      ask: TRADE_WITH_SPREAD
+        ? currentAskRef.current ?? currentBidRef.current ?? fallback
+        : currentBidRef.current ?? fallback,
     };
   }, []);
 
@@ -2143,7 +2152,7 @@ export default function TradingTerminal() {
                   if (t.bid > hi) hi = t.bid;
                   if (t.bid < lo) lo = t.bid;
                 }
-                evaluatePaperOrdersAndStops(instrumentRef.current, hi, lo, bid, ask);
+                evaluatePaperOrdersAndStops(instrumentRef.current, hi, lo, bid, TRADE_WITH_SPREAD ? ask : bid);
                 drawAll();
               }
             }
@@ -3069,6 +3078,9 @@ export default function TradingTerminal() {
   const precision = PRECISION_MAP[instrument]?.precision ?? 5;
   const bidText = bidPrice != null ? bidPrice.toFixed(precision) : '-';
   const askText = askPrice != null ? askPrice.toFixed(precision) : '-';
+  // Price a buy actually executes at (the ask only when spread is applied)
+  const buyText = TRADE_WITH_SPREAD ? askText : bidText;
+  const tradeAsk = TRADE_WITH_SPREAD ? askPrice : bidPrice;
   const spreadText =
     bidPrice != null && askPrice != null ? (askPrice - bidPrice).toFixed(precision) : '-';
 
@@ -3852,7 +3864,7 @@ export default function TradingTerminal() {
                   }
                 >
                   <span className="lbl">Buy Mkt</span>
-                  <span className="prc">{askText}</span>
+                  <span className="prc">{buyText}</span>
                 </button>
               </div>
 
@@ -4191,7 +4203,7 @@ export default function TradingTerminal() {
             paper={paper}
             currentInstrument={instrument}
             currentBid={bidPrice}
-            currentAsk={askPrice}
+            currentAsk={tradeAsk}
             formatPrice={formatPrice}
             onOpenNewOrder={() => {
               setOrderPrefill(undefined);
@@ -4266,7 +4278,7 @@ export default function TradingTerminal() {
           const pos = paper.positions.find(p => p.id === positionModal?.id);
           if (!pos) return 0;
           if (pos.instrument !== instrument) return pos.lastPrice || pos.entryPrice;
-          return (pos.side === 'buy' ? bidPrice : askPrice) ?? pos.lastPrice ?? pos.entryPrice;
+          return (pos.side === 'buy' ? bidPrice : tradeAsk) ?? pos.lastPrice ?? pos.entryPrice;
         })()}
         formatPrice={formatPrice}
         initialTab={positionModal?.tab}
@@ -4279,7 +4291,7 @@ export default function TradingTerminal() {
         open={orderModalOpen}
         instrument={instrument}
         bidText={bidText}
-        askText={askText}
+        askText={buyText}
         prefill={orderPrefill}
         onClose={() => setOrderModalOpen(false)}
         onSubmit={order => handlePlaceOrder(order)}

@@ -199,6 +199,9 @@ export default function TradingTerminal() {
 
   const [loading, setLoading] = useState(true);
   const [liveOnline, setLiveOnline] = useState(true);
+  // Bumped to reload candles when the live feed reports a gap it can't backfill
+  const [liveReloadKey, setLiveReloadKey] = useState(0);
+  const lastLiveReloadRef = useRef(0);
   const [bidPrice, setBidPrice] = useState<number | null>(null);
   const [askPrice, setAskPrice] = useState<number | null>(null);
   const [tickTimeText, setTickTimeText] = useState('-');
@@ -1869,7 +1872,11 @@ export default function TradingTerminal() {
         // Start the 1-second live poll (unless this effect was torn down while we were fetching)
         if (gen !== loadGenRef.current) return;
         const bucketSec = TIMEFRAME_SECONDS[timeframe];
-        let lastTickMs: number | null = null;
+        // Resume exactly where the loaded candles end so no tick is missed or counted twice
+        let lastTickMs: number | null =
+          typeof data.liveFrom === 'number' && Number.isFinite(data.liveFrom)
+            ? data.liveFrom - 1
+            : null;
         let failures = 0;
         let timer: ReturnType<typeof setTimeout> | null = null;
         let stopped = false;
@@ -1914,10 +1921,18 @@ export default function TradingTerminal() {
             if (lastTickMs != null) qs.set('since', String(lastTickMs));
             const res = await fetch(`/api/live?${qs}`, { cache: 'no-store', signal: controller.signal });
             if (!res.ok) throw new Error(`Live feed ${res.status}`);
-            const data = (await res.json()) as { ticks?: LiveTick[] };
+            const data = (await res.json()) as { ticks?: LiveTick[]; gap?: boolean };
             if (stopped || gen !== loadGenRef.current) return;
             failures = 0;
             setLiveOnline(true);
+
+            // Ticks were skipped (e.g. the tab slept for minutes): reload candles so no bar is wrong.
+            // Rate-limited so a quiet or lagging feed can't cause a reload loop.
+            if (data.gap && data.ticks?.length && Date.now() - lastLiveReloadRef.current > 60_000) {
+              lastLiveReloadRef.current = Date.now();
+              setLiveReloadKey(k => k + 1);
+              return;
+            }
 
             const ticks = (data.ticks || []).filter(t => lastTickMs == null || t.timestamp > lastTickMs);
             if (ticks.length) {
@@ -1989,6 +2004,7 @@ export default function TradingTerminal() {
     mounted,
     instrument,
     timeframe,
+    liveReloadKey,
     applySeries,
     drawAll,
     evaluatePaperOrdersAndStops,

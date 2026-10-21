@@ -6,8 +6,9 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 export const maxDuration = 15;
 
-// Never replay more than this much tick history in one poll (e.g. after a sleeping tab wakes up)
-const MAX_LOOKBACK_MS = 2 * 60_000;
+// Dukascopy's live feed rejects (HTTP 400) start times older than ~4 minutes,
+// so never ask for more than this; the client reloads candles after longer gaps.
+const MAX_LOOKBACK_MS = 150_000;
 
 /**
  * Short-poll live feed (serverless friendly): returns every tick after `since` (ms).
@@ -21,14 +22,17 @@ export async function GET(req: NextRequest) {
   }
 
   const now = Date.now();
-  const sinceRaw = Number(searchParams.get('since'));
-  const since =
-    Number.isFinite(sinceRaw) && sinceRaw > now - MAX_LOOKBACK_MS ? sinceRaw : now - 30_000;
+  const sinceParam = searchParams.get('since');
+  const sinceRaw = sinceParam == null ? NaN : Number(sinceParam);
+  const earliest = now - MAX_LOOKBACK_MS;
+  // `gap` tells the client that ticks before `since` were skipped and its candles need a reload
+  const gap = Number.isFinite(sinceRaw) && sinceRaw < earliest;
+  const since = Number.isFinite(sinceRaw) ? Math.max(sinceRaw, earliest) : now - 30_000;
 
   try {
     const ticks = await fetchLiveTicks(instrument, since);
     return NextResponse.json(
-      { instrument, ticks, serverTime: Date.now() },
+      { instrument, ticks, gap, serverTime: Date.now() },
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {

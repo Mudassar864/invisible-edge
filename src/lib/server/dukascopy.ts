@@ -196,38 +196,44 @@ export async function getCandleWindow(
   }
 
   const need = safeLimit * perBar + perBar;
-  const { bars, reachedStart } = await fetchBackward(instrument, timeframe, endMs, need);
+  const fetched = await fetchBackward(instrument, timeframe, endMs, need);
+  const { reachedStart } = fetched;
+  let bars = fetched.bars;
 
-  let candles = perBar > 1 || bucketSec !== sourceSec ? aggregate(bars, bucketSec) : bars;
+  // Latest window: the data must end on an exact, known minute boundary so the live
+  // tick feed can continue from precisely there (no gap, no double-counted ticks).
+  // Upstream source bars (m5..d1) can be unfinished at the tail, so keep only finished
+  // ones and rebuild everything after them from finished minute bars.
+  let liveFrom: number | null = null;
+  const isLatest = before == null && around == null;
+  if (isLatest) {
+    const nowSec = Math.floor(now / 1000);
+    bars = bars.filter(b => b.time + sourceSec <= nowSec);
+    // End of the data we hold, in seconds (exclusive)
+    let dataEndSec = bars.length ? bars[bars.length - 1].time + sourceSec : null;
+    if (sourceSec > 60) {
+      const tailFromSec = dataEndSec ?? Math.floor((endMs - DAY_MS) / 1000);
+      try {
+        const minutes = (await fetchRange(instrument, 'm1', tailFromSec * 1000, now)).filter(
+          b => b.time >= tailFromSec && b.time + 60 <= nowSec
+        );
+        if (minutes.length) {
+          bars = bars.concat(minutes);
+          dataEndSec = minutes[minutes.length - 1].time + 60;
+        }
+      } catch (err) {
+        console.warn(`[dukascopy] could not load minute tail for ${instrument}:`, err);
+      }
+    }
+    // Everything before this instant is in the candles; live ticks take over from here
+    liveFrom = dataEndSec != null ? dataEndSec * 1000 : null;
+  }
+
+  let candles = bucketSec !== sourceSec || isLatest ? aggregate(bars, bucketSec) : bars;
   if (before != null) candles = candles.filter(bar => bar.time < before);
   // Drop a leading bucket that only has part of its source bars
   if (perBar > 1 && candles.length > 1 && bars.length && bars[0].time !== candles[0].time) {
     candles.shift();
-  }
-
-  // Hourly/daily source files only cover completed periods: rebuild the still-forming
-  // bar(s) from minute data so the latest candle has its true open/high/low.
-  const source = SOURCE_TIMEFRAME[timeframe];
-  if (before == null && around == null && sourceSec >= 3600 && bars.length) {
-    const tailFromMs = (bars[bars.length - 1].time + sourceSec) * 1000;
-    if (tailFromMs < now) {
-      try {
-        const tail = aggregate(await fetchRange(instrument, 'm1', tailFromMs, now), bucketSec);
-        for (const bar of tail) {
-          const last = candles[candles.length - 1];
-          if (last && bar.time === last.time) {
-            last.high = Math.max(last.high, bar.high);
-            last.low = Math.min(last.low, bar.low);
-            last.close = bar.close;
-            last.volume = Number((last.volume + bar.volume).toFixed(5));
-          } else if (!last || bar.time > last.time) {
-            candles.push(bar);
-          }
-        }
-      } catch (err) {
-        console.warn(`[dukascopy] could not build forming ${source} bar for ${instrument}:`, err);
-      }
-    }
   }
 
   let hasMore = !reachedStart;
@@ -250,6 +256,7 @@ export async function getCandleWindow(
     hasMore,
     firstTime: candles.length ? candles[0].time : null,
     lastTime: candles.length ? candles[candles.length - 1].time : null,
+    liveFrom,
     candles,
   };
 }

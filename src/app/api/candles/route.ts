@@ -40,7 +40,7 @@ export async function GET(req: NextRequest) {
     const settled = anchor != null && nowSec - anchor > SETTLED_AFTER_SEC;
     const cacheControl = settled
       ? 'public, s-maxage=86400, stale-while-revalidate=604800'
-      : 'public, s-maxage=15, stale-while-revalidate=60';
+      : 'public, s-maxage=10, stale-while-revalidate=20';
     return NextResponse.json(data, { headers: { 'Cache-Control': cacheControl } });
   } catch (err) {
     console.error(`[api/candles] ${instrument} ${timeframe}:`, err);

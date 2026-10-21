@@ -12,6 +12,7 @@ interface PaperTradingDockProps {
   formatPrice: (val: number | null | undefined, inst?: InstrumentId) => string;
   onOpenNewOrder: () => void;
   onClosePosition: (posId: string) => void;
+  onEditPosition: (posId: string) => void;
   onReversePosition: (posId: string) => void;
   onUpdatePositionTpSl: (posId: string, field: 'tp' | 'sl', value: number | null) => void;
   onCancelOrder: (ordId: string) => void;
@@ -42,6 +43,7 @@ export default function PaperTradingDock({
   formatPrice,
   onOpenNewOrder,
   onClosePosition,
+  onEditPosition,
   onReversePosition,
   onUpdatePositionTpSl,
   onCancelOrder,
@@ -266,6 +268,14 @@ export default function PaperTradingDock({
                         <strong>{fmtMoney(pnl)}</strong>
                       </td>
                       <td>
+                        <button
+                          type="button"
+                          onClick={() => onEditPosition(pos.id)}
+                          style={{ padding: '2px 6px', fontSize: 11, marginRight: 4 }}
+                          title="Edit TP / SL or close part of the position"
+                        >
+                          ✎
+                        </button>
                         <button
                           type="button"
                           onClick={() => onReversePosition(pos.id)}

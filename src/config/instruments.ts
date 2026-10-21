@@ -1,16 +1,16 @@
 import { InstrumentConfig, InstrumentId, TimeframeId } from '@/types/trading';
 
 export const INSTRUMENT_LIST: InstrumentConfig[] = [
-  { id: 'xauusd', label: 'XAU/USD (Gold)', precision: 3, minMove: 0.001, contractSize: 100, unitName: 'oz' },
-  { id: 'eurusd', label: 'EUR/USD', precision: 5, minMove: 0.00001, contractSize: 100000, unitName: 'EUR' },
-  { id: 'gbpusd', label: 'GBP/USD', precision: 5, minMove: 0.00001, contractSize: 100000, unitName: 'GBP' },
-  { id: 'usdjpy', label: 'USD/JPY', precision: 3, minMove: 0.001, contractSize: 1000, unitName: 'USD' },
-  { id: 'audusd', label: 'AUD/USD', precision: 5, minMove: 0.00001, contractSize: 100000, unitName: 'AUD' },
-  { id: 'usdcad', label: 'USD/CAD', precision: 5, minMove: 0.00001, contractSize: 100000, unitName: 'USD' },
-  { id: 'usatechidxusd', label: 'US Tech 100 (NAS100)', precision: 2, minMove: 0.01, contractSize: 10, unitName: 'idx' },
-  { id: 'usa500idxusd', label: 'US SPX 500 (S&P 500)', precision: 2, minMove: 0.01, contractSize: 10, unitName: 'idx' },
-  { id: 'btcusd', label: 'BTC/USD (Bitcoin)', precision: 2, minMove: 0.01, contractSize: 1, unitName: 'BTC' },
-  { id: 'ethusd', label: 'ETH/USD (Ethereum)', precision: 2, minMove: 0.01, contractSize: 10, unitName: 'ETH' },
+  { id: 'xauusd', label: 'XAU/USD (Gold)', precision: 3, minMove: 0.001, contractSize: 100, unitName: 'oz', pipSize: 0.1, pipLabel: 'pips' },
+  { id: 'eurusd', label: 'EUR/USD', precision: 5, minMove: 0.00001, contractSize: 100000, unitName: 'EUR', pipSize: 0.0001, pipLabel: 'pips' },
+  { id: 'gbpusd', label: 'GBP/USD', precision: 5, minMove: 0.00001, contractSize: 100000, unitName: 'GBP', pipSize: 0.0001, pipLabel: 'pips' },
+  { id: 'usdjpy', label: 'USD/JPY', precision: 3, minMove: 0.001, contractSize: 1000, unitName: 'USD', pipSize: 0.01, pipLabel: 'pips' },
+  { id: 'audusd', label: 'AUD/USD', precision: 5, minMove: 0.00001, contractSize: 100000, unitName: 'AUD', pipSize: 0.0001, pipLabel: 'pips' },
+  { id: 'usdcad', label: 'USD/CAD', precision: 5, minMove: 0.00001, contractSize: 100000, unitName: 'USD', pipSize: 0.0001, pipLabel: 'pips' },
+  { id: 'usatechidxusd', label: 'US Tech 100 (NAS100)', precision: 2, minMove: 0.01, contractSize: 10, unitName: 'idx', pipSize: 1, pipLabel: 'pts' },
+  { id: 'usa500idxusd', label: 'US SPX 500 (S&P 500)', precision: 2, minMove: 0.01, contractSize: 10, unitName: 'idx', pipSize: 1, pipLabel: 'pts' },
+  { id: 'btcusd', label: 'BTC/USD (Bitcoin)', precision: 2, minMove: 0.01, contractSize: 1, unitName: 'BTC', pipSize: 1, pipLabel: 'pts' },
+  { id: 'ethusd', label: 'ETH/USD (Ethereum)', precision: 2, minMove: 0.01, contractSize: 10, unitName: 'ETH', pipSize: 0.1, pipLabel: 'pts' },
 ];
 
 export const PRECISION_MAP: Record<InstrumentId, InstrumentConfig> = INSTRUMENT_LIST.reduce(

@@ -12,9 +12,12 @@ interface PositionModalProps {
   formatPrice: (val: number | null | undefined, inst?: InstrumentId) => string;
   initialTab?: 'tpsl' | 'partial';
   onClose: () => void;
-  onUpdateTpSl: (posId: string, tp: number | null, sl: number | null) => void;
+  /** Returns false when the levels were rejected, so the panel stays open with the input */
+  onUpdateTpSl: (posId: string, tp: number | null, sl: number | null) => boolean | void;
   onClosePosition: (posId: string, reason?: string, lotsToClose?: number) => void;
 }
+
+const lotsText = (n: number) => `${n} lot${n === 1 ? '' : 's'}`;
 
 export default function PositionModal({
   open,
@@ -44,14 +47,20 @@ export default function PositionModal({
     // Default partial close to 50% of open lots
     const half = Math.max(0.01, Number((position.lots * 0.5).toFixed(2)));
     setLotsToClose(String(half));
-  }, [open, position, initialTab]);
+    // Only reset the form when a different position is opened — the position object
+    // is replaced on every live tick and must not wipe what the user is typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, position?.id, initialTab]);
 
   if (!open || !position) return null;
 
   const inst = position.instrument;
-  const meta = PRECISION_MAP[inst] || { precision: 5, minMove: 0.00001, contractSize: 1 };
-  const p = meta.precision;
-  const minMove = meta.minMove || 0.0001;
+  const meta = PRECISION_MAP[inst];
+  const p = meta?.precision ?? 5;
+  const minMove = meta?.minMove || 0.0001;
+  // One pip (FX/gold) or point (indices/crypto) in price terms
+  const pip = meta?.pipSize || minMove * 10;
+  const pipLabel = meta?.pipLabel || 'pips';
   const isBuy = position.side === 'buy';
 
   const mark = currentPrice || position.lastPrice || position.entryPrice;
@@ -59,7 +68,7 @@ export default function PositionModal({
 
   // Quick pip offsets
   const applyPipOffset = (type: 'tp' | 'sl', pips: number) => {
-    const pipDist = pips * (minMove * 10);
+    const pipDist = pips * pip;
     if (type === 'tp') {
       const target = isBuy ? position.entryPrice + pipDist : position.entryPrice - pipDist;
       setTpEnabled(true);
@@ -79,7 +88,7 @@ export default function PositionModal({
   if (validTp) {
     tpPnl = calcPositionPnl({ ...position, lots: position.lots }, numTp);
     const diff = Math.abs(numTp - position.entryPrice);
-    tpPips = Number((diff / (minMove * 10)).toFixed(1));
+    tpPips = Number((diff / pip).toFixed(1));
   }
 
   // Calculations for SL preview
@@ -90,7 +99,7 @@ export default function PositionModal({
   if (validSl) {
     slPnl = calcPositionPnl({ ...position, lots: position.lots }, numSl);
     const diff = Math.abs(numSl - position.entryPrice);
-    slPips = Number((diff / (minMove * 10)).toFixed(1));
+    slPips = Number((diff / pip).toFixed(1));
   }
 
   // Calculations for partial close
@@ -102,14 +111,13 @@ export default function PositionModal({
     e.preventDefault();
     const finalTp = validTp ? Number(Number(tpPrice).toFixed(p)) : null;
     const finalSl = validSl ? Number(Number(slPrice).toFixed(p)) : null;
-    onUpdateTpSl(position.id, finalTp, finalSl);
-    onClose();
+    if (onUpdateTpSl(position.id, finalTp, finalSl) !== false) onClose();
   };
 
   const handleExecuteClose = () => {
     onClosePosition(
       position.id,
-      isFullClose ? 'Manual Close' : `Partial Close (${numCloseLots} Lots)`,
+      isFullClose ? 'Manual Close' : `Partial Close (${lotsText(numCloseLots)})`,
       numCloseLots
     );
     onClose();
@@ -124,7 +132,7 @@ export default function PositionModal({
             <span className={`badge-side ${position.side}`}>{position.side.toUpperCase()}</span>
             <span>{inst.toUpperCase()}</span>
             <span style={{ color: 'var(--text-muted)', fontSize: 13, fontWeight: 500 }}>
-              · {position.lots} Lots @ {formatPrice(position.entryPrice, inst)}
+              · {lotsText(position.lots)} @ {formatPrice(position.entryPrice, inst)}
             </span>
           </div>
           <button type="button" className="pos-modal-close" onClick={onClose} title="Close">
@@ -153,14 +161,14 @@ export default function PositionModal({
             className={`pos-tab ${activeTab === 'tpsl' ? 'active' : ''}`}
             onClick={() => setActiveTab('tpsl')}
           >
-            🎯 Set Take Profit &amp; Stop Loss
+            Take Profit &amp; Stop Loss
           </button>
           <button
             type="button"
             className={`pos-tab ${activeTab === 'partial' ? 'active' : ''}`}
             onClick={() => setActiveTab('partial')}
           >
-            ✂️ Close Part of Trade
+            Partial Close
           </button>
         </div>
 
@@ -224,7 +232,7 @@ export default function PositionModal({
                         className="pos-preset-btn"
                         onClick={() => applyPipOffset('tp', pips)}
                       >
-                        +{pips} pips
+                        +{pips} {pipLabel}
                       </button>
                     ))}
                   </div>
@@ -233,7 +241,7 @@ export default function PositionModal({
                     <div className="pos-calc-card tp">
                       <span>Est. Profit:</span>
                       <strong>
-                        +{tpPips} pips · {fmtMoney(tpPnl)}
+                        +{tpPips} {pipLabel} · {fmtMoney(tpPnl)}
                       </strong>
                     </div>
                   )}
@@ -298,7 +306,7 @@ export default function PositionModal({
                         className="pos-preset-btn"
                         onClick={() => applyPipOffset('sl', pips)}
                       >
-                        -{pips} pips
+                        -{pips} {pipLabel}
                       </button>
                     ))}
                   </div>
@@ -307,7 +315,7 @@ export default function PositionModal({
                     <div className="pos-calc-card sl">
                       <span>Est. Risk:</span>
                       <strong>
-                        -{slPips} pips · {fmtMoney(slPnl)}
+                        -{slPips} {pipLabel} · {fmtMoney(slPnl)}
                       </strong>
                     </div>
                   )}
@@ -339,7 +347,7 @@ export default function PositionModal({
               <div className="pos-lots-header">
                 <span>Lots to Close:</span>
                 <span style={{ color: 'var(--text-muted)' }}>
-                  Max: <strong>{position.lots} Lots</strong>
+                  Max: <strong>{lotsText(position.lots)}</strong>
                 </span>
               </div>
 
@@ -382,12 +390,12 @@ export default function PositionModal({
                 <div className="impact-row">
                   <span>Portion to Close:</span>
                   <strong>
-                    {numCloseLots} Lots ({((numCloseLots / position.lots) * 100).toFixed(0)}%)
+                    {lotsText(numCloseLots)} ({((numCloseLots / position.lots) * 100).toFixed(0)}%)
                   </strong>
                 </div>
                 <div className="impact-row">
                   <span>Remaining Open:</span>
-                  <strong>{Number((position.lots - numCloseLots).toFixed(2))} Lots</strong>
+                  <strong>{lotsText(Number((position.lots - numCloseLots).toFixed(2)))}</strong>
                 </div>
                 <div className="impact-row">
                   <span>Realized P&amp;L Now:</span>
@@ -409,8 +417,8 @@ export default function PositionModal({
                 onClick={handleExecuteClose}
               >
                 {isFullClose
-                  ? `Close Entire Position (${position.lots} Lots)`
-                  : `Close Part: ${numCloseLots} Lots (${fmtMoney(partialPnl)})`}
+                  ? `Close Entire Position (${lotsText(position.lots)})`
+                  : `Close Part: ${lotsText(numCloseLots)} (${fmtMoney(partialPnl)})`}
               </button>
             </div>
           </div>

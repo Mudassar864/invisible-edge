@@ -35,6 +35,7 @@ import LeftDrawingToolbar from './LeftDrawingToolbar';
 import PaperTradingDock, { calcPositionPnl, fmtMoney } from './PaperTradingDock';
 import OrderTicketModal from './OrderTicketModal';
 import BalanceModal from './BalanceModal';
+import PositionModal from './PositionModal';
 
 const PAGE = 500;
 const PAPER_STORAGE_KEY = 'tv_paper_trading_v1';
@@ -207,6 +208,8 @@ export default function TradingTerminal() {
   const [tickTimeText, setTickTimeText] = useState('-');
   const [bidFlashClass, setBidFlashClass] = useState('');
   const [quickLots, setQuickLots] = useState('1');
+  const quickLotsRef = useRef(quickLots);
+  quickLotsRef.current = quickLots;
 
   const [legendBar, setLegendBar] = useState<Candle | null>(null);
   const [rangeLabel, setRangeLabel] = useState('Loading...');
@@ -228,6 +231,10 @@ export default function TradingTerminal() {
   const [isFirstTimeVisitor, setIsFirstTimeVisitor] = useState(false);
 
   const [orderModalOpen, setOrderModalOpen] = useState(false);
+  // Position being edited in the TP/SL + partial close panel
+  const [positionModal, setPositionModal] = useState<{ id: string; tab: 'tpsl' | 'partial' } | null>(
+    null
+  );
   const [orderPrefill, setOrderPrefill] = useState<
     | {
         side?: OrderSide;
@@ -315,7 +322,7 @@ export default function TradingTerminal() {
     rrRole?: RRHandle['role'];
     anchor?: DrawingPoint;
     points?: DrawingPoint[];
-    paperLine?: { kind: 'tp' | 'sl' | 'order' | 'entry'; id: string };
+    paperLine?: { kind: 'tp' | 'sl' | 'order' | 'entry'; id: string; pressY: number; moved: boolean };
   } | null>(null);
 
   const replayRef = useRef<{
@@ -692,16 +699,17 @@ export default function TradingTerminal() {
         return null;
 
       const x1 = Math.min(ax, bx);
-      const x2 = Math.max(x1 + 120, Math.max(ax, bx));
-      const tpY = isLong ? Math.min(entryY - 18, rawTpY) : Math.max(entryY + 18, rawTpY);
-      const slY = isLong ? Math.max(entryY + 14, rawSlY) : Math.min(entryY - 14, rawSlY);
-      const midX = (x1 + x2) / 2;
+      // Keep a usable minimum width, but draw prices exactly where they are (no pixel padding)
+      const x2 = Math.max(x1 + 36, Math.max(ax, bx));
+      const tpY = rawTpY;
+      const slY = rawSlY;
 
+      // TradingView-style handles: TP / entry / SL on the left edge, width on the right
       const handles: RRHandle[] = [
-        { role: 'tp', x: midX, y: tpY, cursor: 'ns-resize', color: '#089981' },
-        { role: 'sl', x: midX, y: slY, cursor: 'ns-resize', color: '#f23645' },
-        { role: 'entry', x: x1, y: entryY, cursor: 'move', color: '#2962ff' },
-        { role: 'width', x: x2, y: entryY, cursor: 'ew-resize', color: '#2962ff' },
+        { role: 'tp', x: x1, y: tpY, cursor: 'ns-resize', color: '#089981' },
+        { role: 'sl', x: x1, y: slY, cursor: 'ns-resize', color: '#f23645' },
+        { role: 'entry', x: x1, y: entryY, cursor: 'move', color: '#787b86' },
+        { role: 'width', x: x2, y: entryY, cursor: 'ew-resize', color: '#787b86' },
       ];
 
       return {
@@ -800,7 +808,9 @@ export default function TradingTerminal() {
       ctx.stroke();
 
       const isDark = themeRef.current === 'dark';
-      const labelText = dragMeta ? `⇅ ${text}` : text;
+      // ✎ = click to edit the position, ⇅ = drag to move the level
+      const icon = dragMeta?.kind === 'entry' ? '✎' : '⇅';
+      const labelText = dragMeta ? `${icon} ${text}` : text;
       const tw = ctx.measureText(labelText).width + 14;
       const tx = Math.max(12, pane.w - tw - 8);
       const ty = y - 10;
@@ -1098,64 +1108,81 @@ export default function TradingTerminal() {
         if (rr) {
           const { isLong, entryPrice, targetPrice, stopPrice, x1, rw, entryY, tpY, slY } = rr;
           const x2 = x1 + rw;
+          const zoneAlpha = selected ? 0.22 : 0.15;
 
-          // Profit zone
-          ctx.fillStyle = 'rgba(8, 153, 129, 0.24)';
+          // Zones: soft fills, no heavy outlines
+          ctx.fillStyle = `rgba(8, 153, 129, ${zoneAlpha})`;
           ctx.fillRect(x1, Math.min(entryY, tpY), rw, Math.abs(tpY - entryY));
-          ctx.strokeStyle = '#089981';
-          ctx.lineWidth = selected ? 2 : 1.5;
-          ctx.strokeRect(x1, Math.min(entryY, tpY), rw, Math.abs(tpY - entryY));
-
-          // Stop zone
-          ctx.fillStyle = 'rgba(242, 54, 69, 0.24)';
+          ctx.fillStyle = `rgba(242, 54, 69, ${zoneAlpha})`;
           ctx.fillRect(x1, Math.min(entryY, slY), rw, Math.abs(slY - entryY));
-          ctx.strokeStyle = '#f23645';
-          ctx.lineWidth = selected ? 2 : 1.5;
-          ctx.strokeRect(x1, Math.min(entryY, slY), rw, Math.abs(slY - entryY));
 
-          // Entry line
-          ctx.strokeStyle = '#d1d4dc';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(x1, entryY);
-          ctx.lineTo(x2, entryY);
-          ctx.stroke();
+          // Thin level lines at target, stop and entry
+          const hLine = (y: number, color: string) => {
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(x1, Math.round(y) + 0.5);
+            ctx.lineTo(x2, Math.round(y) + 0.5);
+            ctx.stroke();
+          };
+          hLine(tpY, 'rgba(8, 153, 129, 0.9)');
+          hLine(slY, 'rgba(242, 54, 69, 0.9)');
+          hLine(entryY, isDark ? '#9598a1' : '#6a6d78');
 
+          // Stats
+          const meta = PRECISION_MAP[instrumentRef.current];
+          const pip = meta?.pipSize || 0.0001;
+          const pipLabel = meta?.pipLabel || 'pips';
+          const contract = meta?.contractSize || 1;
+          const lotsNum = Math.max(0.01, Number(quickLotsRef.current) || 1);
           const reward = Math.abs(targetPrice - entryPrice);
           const risk = Math.max(1e-9, Math.abs(entryPrice - stopPrice));
-          const rrRatio = (reward / risk).toFixed(2);
-          const tpPct = entryPrice ? ((reward / entryPrice) * 100).toFixed(2) : '0.00';
-          const slPct = entryPrice ? ((risk / entryPrice) * 100).toFixed(2) : '0.00';
+          const money = (v: number) =>
+            `$${(v * lotsNum * contract).toLocaleString('en-US', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}`;
+          const pct = (v: number) => (entryPrice ? ((v / entryPrice) * 100).toFixed(2) : '0.00');
+          const pips = (v: number) => (v / pip).toFixed(1);
 
-          ctx.font = 'bold 11px sans-serif';
-          // TP Badge
-          const tpTxt = `TP: ${formatPrice(targetPrice)} (+${tpPct}%)`;
-          const tpW = ctx.measureText(tpTxt).width + 12;
-          ctx.fillStyle = '#089981';
-          ctx.fillRect(x1, isLong ? tpY - 18 : tpY + 2, tpW, 16);
-          ctx.fillStyle = '#fff';
-          ctx.fillText(tpTxt, x1 + 6, isLong ? tpY - 6 : tpY + 14);
+          const targetTxt = `Target ${formatPrice(targetPrice)} · ${pips(reward)} ${pipLabel} (${pct(reward)}%) · +${money(reward)}`;
+          const stopTxt = `Stop ${formatPrice(stopPrice)} · ${pips(risk)} ${pipLabel} (${pct(risk)}%) · −${money(risk)}`;
+          const centerTxt = `${isLong ? 'Long' : 'Short'} ${lotsNum} lot${lotsNum === 1 ? '' : 's'} · R:R ${(reward / risk).toFixed(2)}`;
 
-          // Entry & R:R Badge
-          const midTxt = `${isLong ? 'LONG' : 'SHORT'} · R:R ${rrRatio} · Entry ${formatPrice(
-            entryPrice
-          )}`;
-          const midW = ctx.measureText(midTxt).width + 12;
-          ctx.fillStyle = isDark ? 'rgba(19, 23, 34, 0.94)' : 'rgba(255, 255, 255, 0.96)';
-          ctx.fillRect(x1 + 6, entryY - 9, midW, 18);
-          ctx.strokeStyle = isDark ? '#434651' : '#c8cdd7';
-          ctx.lineWidth = 1;
-          ctx.strokeRect(x1 + 6, entryY - 9, midW, 18);
-          ctx.fillStyle = isDark ? '#fff' : '#131722';
-          ctx.fillText(midTxt, x1 + 12, entryY + 4);
+          // Rounded label pills, centred on the box and kept inside the chart pane
+          ctx.font = '600 11px -apple-system, "Segoe UI", Roboto, sans-serif';
+          ctx.textBaseline = 'middle';
+          const pillH = 18;
+          const midX = (x1 + x2) / 2;
+          const pill = (text: string, top: number, bg: string, fg: string, border?: string) => {
+            const w = ctx.measureText(text).width + 14;
+            const cx = Math.min(Math.max(midX, w / 2 + 4), pane.w - w / 2 - 4);
+            const left = cx - w / 2;
+            ctx.beginPath();
+            if (typeof ctx.roundRect === 'function') ctx.roundRect(left, top, w, pillH, 4);
+            else ctx.rect(left, top, w, pillH);
+            ctx.fillStyle = bg;
+            ctx.fill();
+            if (border) {
+              ctx.strokeStyle = border;
+              ctx.lineWidth = 1;
+              ctx.stroke();
+            }
+            ctx.fillStyle = fg;
+            ctx.fillText(text, left + 7, top + pillH / 2 + 0.5);
+          };
 
-          // SL Badge
-          const slTxt = `SL: ${formatPrice(stopPrice)} (-${slPct}%)`;
-          const slW = ctx.measureText(slTxt).width + 12;
-          ctx.fillStyle = '#f23645';
-          ctx.fillRect(x1, isLong ? slY + 2 : slY - 18, slW, 16);
-          ctx.fillStyle = '#fff';
-          ctx.fillText(slTxt, x1 + 6, isLong ? slY + 14 : slY - 6);
+          // Target / stop labels sit just outside their edge so the zones stay readable
+          pill(targetTxt, isLong ? tpY - pillH - 4 : tpY + 4, '#089981', '#ffffff');
+          pill(stopTxt, isLong ? slY + 4 : slY - pillH - 4, '#f23645', '#ffffff');
+          pill(
+            centerTxt,
+            entryY - pillH / 2,
+            isDark ? 'rgba(19, 23, 34, 0.92)' : 'rgba(255, 255, 255, 0.95)',
+            isDark ? '#d1d4dc' : '#131722',
+            isDark ? '#434651' : '#c8cdd7'
+          );
+          ctx.textBaseline = 'alphabetic';
         }
       } else if (d.type === 'fib') {
         const box = getBoxScreenRect(d);
@@ -1233,8 +1260,13 @@ export default function TradingTerminal() {
         } else if (RR_TOOLS.has(d.type)) {
           const rr = getRRGeometry(d);
           if (rr) {
+            // Small square handles, TradingView style
             for (const hdl of rr.handles) {
-              drawHandle(hdl.x, hdl.y, hdl.color);
+              ctx.fillStyle = isDark ? '#131722' : '#ffffff';
+              ctx.strokeStyle = hdl.color;
+              ctx.lineWidth = 1.5;
+              ctx.fillRect(hdl.x - 4, hdl.y - 4, 8, 8);
+              ctx.strokeRect(hdl.x - 4, hdl.y - 4, 8, 8);
             }
           }
         } else {
@@ -1282,6 +1314,11 @@ export default function TradingTerminal() {
     logicalForTime,
     paneSize,
   ]);
+
+  // R:R labels show $ amounts for the chosen lot size, so redraw when it changes
+  useEffect(() => {
+    drawAll();
+  }, [quickLots, drawAll]);
 
   // Synchronize lightweight-charts theme with current application theme
   useEffect(() => {
@@ -2261,8 +2298,9 @@ export default function TradingTerminal() {
         if (RR_TOOLS.has(d.type)) {
           const rr = getRRGeometry(d);
           if (rr) {
-            const top = Math.min(rr.entryY, rr.tpY, rr.slY) - 18;
-            const bottom = Math.max(rr.entryY, rr.tpY, rr.slY) + 18;
+            // Generous vertical margin so the price labels outside the box are clickable too
+            const top = Math.min(rr.entryY, rr.tpY, rr.slY) - 24;
+            const bottom = Math.max(rr.entryY, rr.tpY, rr.slY) + 24;
             if (x >= rr.x1 - 6 && x <= rr.x2 + 6 && y >= top && y <= bottom) return d;
           }
         }
@@ -2322,6 +2360,36 @@ export default function TradingTerminal() {
     ]
   );
 
+  /** Finds the paper-trading line (its price tag, or the line itself within a few px) under the pointer. */
+  const hitPaperLine = useCallback(
+    (x: number, y: number): { kind: 'tp' | 'sl' | 'order' | 'entry'; id: string } | null => {
+      for (const tag of paperTagRectsRef.current) {
+        if (x >= tag.x && x <= tag.x + tag.w && y >= tag.y && y <= tag.y + tag.h) {
+          return { kind: tag.kind, id: tag.id };
+        }
+      }
+      const pane = paneSize();
+      if (x < 0 || x > pane.w || y < 0 || y > pane.h) return null;
+      const near = (price: number | null | undefined) => {
+        if (price == null) return false;
+        const ly = yForPrice(price);
+        return ly != null && Math.abs(ly - y) <= 4;
+      };
+      const inst = instrumentRef.current;
+      for (const pos of paperRef.current.positions) {
+        if (pos.instrument !== inst) continue;
+        if (near(pos.tp)) return { kind: 'tp', id: pos.id };
+        if (near(pos.sl)) return { kind: 'sl', id: pos.id };
+        if (near(pos.entryPrice)) return { kind: 'entry', id: pos.id };
+      }
+      for (const ord of paperRef.current.orders) {
+        if (ord.instrument === inst && near(ord.price)) return { kind: 'order', id: ord.id };
+      }
+      return null;
+    },
+    [paneSize, yForPrice]
+  );
+
   // Global pointer move / up for dragging drawings or Paper Trading TP/SL/Order lines
   useEffect(() => {
     if (!mounted) return;
@@ -2334,7 +2402,14 @@ export default function TradingTerminal() {
       if (!pt) return;
 
       if (dragRef.current.paperLine) {
-        const { kind, id } = dragRef.current.paperLine;
+        const line = dragRef.current.paperLine;
+        const { kind, id } = line;
+        // Entry lines only open the position panel; others need a small move before dragging
+        if (kind === 'entry') return;
+        if (!line.moved) {
+          if (pt.y == null || Math.abs(pt.y - line.pressY) < 3) return;
+          line.moved = true;
+        }
         const p = PRECISION_MAP[instrumentRef.current]?.precision ?? 5;
         const rounded = Number(pt.price.toFixed(p));
         const cur = paperRef.current;
@@ -2460,8 +2535,13 @@ export default function TradingTerminal() {
       }
       if (!dragRef.current) return;
       if (dragRef.current.paperLine) {
+        const line = dragRef.current.paperLine;
         dragRef.current = null;
-        savePaper(paperRef.current);
+        if (line.moved) {
+          savePaper(paperRef.current);
+        } else if (line.kind !== 'order') {
+          setPositionModal({ id: line.id, tab: 'tpsl' });
+        }
         drawAll();
         return;
       }
@@ -2732,11 +2812,18 @@ export default function TradingTerminal() {
   );
 
   const handleClosePosition = useCallback(
-    (posId: string, reason = 'Manual') => {
+    (posId: string, reason = 'Manual', lotsToClose?: number) => {
       const cur = paperRef.current;
       const idx = cur.positions.findIndex(p => p.id === posId);
       if (idx === -1) return;
-      const pos = cur.positions[idx];
+      const fullPos = cur.positions[idx];
+      // Partial close: realize only part of the lots and keep the rest open
+      const closeLots =
+        lotsToClose != null && Number.isFinite(lotsToClose) && lotsToClose > 0
+          ? Math.min(fullPos.lots, Math.round(lotsToClose * 100) / 100)
+          : fullPos.lots;
+      const isPartial = closeLots < fullPos.lots - 1e-9;
+      const pos = isPartial ? { ...fullPos, lots: closeLots } : fullPos;
       const { bid, ask } = currentQuotes();
       // Longs close by selling at the bid, shorts by buying back at the ask
       const livePx = pos.side === 'buy' ? bid : ask;
@@ -2748,7 +2835,14 @@ export default function TradingTerminal() {
       const { time, label } = simClock();
 
       const nextPositions = [...cur.positions];
-      nextPositions.splice(idx, 1);
+      if (isPartial) {
+        nextPositions[idx] = {
+          ...fullPos,
+          lots: Math.round((fullPos.lots - closeLots) * 100) / 100,
+        };
+      } else {
+        nextPositions.splice(idx, 1);
+      }
 
       savePaper({
         ...cur,
@@ -2776,6 +2870,32 @@ export default function TradingTerminal() {
       drawAll();
     },
     [currentQuotes, drawAll, savePaper, simClock, syncTradeMarkers]
+  );
+
+  /** Sets both TP and SL on a position after checking each is on the valid side of the market. */
+  const updatePositionTpSl = useCallback(
+    (posId: string, tp: number | null, sl: number | null): boolean => {
+      const cur = paperRef.current;
+      const pos = cur.positions.find(p => p.id === posId);
+      if (!pos) return false;
+      const isLong = pos.side === 'buy';
+      const quote = isLong ? 'bid' : 'ask';
+      if (!isValidExitLevel(pos, 'tp', tp)) {
+        alert(`Take Profit must be ${isLong ? 'above' : 'below'} the current ${quote} for a ${pos.side} position.`);
+        return false;
+      }
+      if (!isValidExitLevel(pos, 'sl', sl)) {
+        alert(`Stop Loss must be ${isLong ? 'below' : 'above'} the current ${quote} for a ${pos.side} position.`);
+        return false;
+      }
+      savePaper({
+        ...cur,
+        positions: cur.positions.map(p => (p.id === posId ? { ...p, tp, sl } : p)),
+      });
+      drawAll();
+      return true;
+    },
+    [drawAll, isValidExitLevel, savePaper]
   );
 
   // Prevent split-second flash of default 1m / XAUUSD before localStorage is read on mount
@@ -2991,11 +3111,10 @@ export default function TradingTerminal() {
               const x = e.clientX - rect.left;
               const y = e.clientY - rect.top;
 
-              for (const tag of paperTagRectsRef.current) {
-                if (tag.kind !== 'entry' && x >= tag.x && x <= tag.x + tag.w && y >= tag.y && y <= tag.y + tag.h) {
-                  setHoverCursor('ns-resize');
-                  return;
-                }
+              const lineHover = hitPaperLine(x, y);
+              if (lineHover) {
+                setHoverCursor(lineHover.kind === 'entry' ? 'pointer' : 'ns-resize');
+                return;
               }
 
               const hit = hitTest(x, y);
@@ -3037,15 +3156,13 @@ export default function TradingTerminal() {
               const x = e.clientX - rect.left;
               const y = e.clientY - rect.top;
 
-              // 1. Only drag Paper Trading TP / SL / Working Order when clicking its right-side tag pill!
-              for (const tag of paperTagRectsRef.current) {
-                if (tag.kind === 'entry') continue; // filled entries are not draggable
-                if (x >= tag.x && x <= tag.x + tag.w && y >= tag.y && y <= tag.y + tag.h) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  dragRef.current = { paperLine: { kind: tag.kind, id: tag.id } };
-                  return;
-                }
+              // Click a trade line to edit TP/SL; drag a TP/SL/order line to move it
+              const lineHit = hitPaperLine(x, y);
+              if (lineHit) {
+                e.preventDefault();
+                e.stopPropagation();
+                dragRef.current = { paperLine: { ...lineHit, pressY: y, moved: false } };
+                return;
               }
 
               // 2. Check if clicking a drawing or its resize handles
@@ -3957,6 +4074,7 @@ export default function TradingTerminal() {
                 handleClosePosition(p.id, 'Close All');
               }
             }}
+            onEditPosition={posId => setPositionModal({ id: posId, tab: 'tpsl' })}
             onResetAccount={() => {
               setIsFirstTimeVisitor(false);
               setBalanceModalOpen(true);
@@ -3964,6 +4082,22 @@ export default function TradingTerminal() {
           />
         </div>
       </div>
+
+      <PositionModal
+        open={!!positionModal && paper.positions.some(p => p.id === positionModal.id)}
+        position={paper.positions.find(p => p.id === positionModal?.id) ?? null}
+        currentPrice={(() => {
+          const pos = paper.positions.find(p => p.id === positionModal?.id);
+          if (!pos) return 0;
+          if (pos.instrument !== instrument) return pos.lastPrice || pos.entryPrice;
+          return (pos.side === 'buy' ? bidPrice : askPrice) ?? pos.lastPrice ?? pos.entryPrice;
+        })()}
+        formatPrice={formatPrice}
+        initialTab={positionModal?.tab}
+        onClose={() => setPositionModal(null)}
+        onUpdateTpSl={updatePositionTpSl}
+        onClosePosition={(posId, reason, lots) => handleClosePosition(posId, reason, lots)}
+      />
 
       <OrderTicketModal
         open={orderModalOpen}

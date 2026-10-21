@@ -28,6 +28,9 @@ export interface InstrumentConfig {
   minMove: number;
   contractSize: number;
   unitName: string;
+  /** Price distance of one pip (FX/gold) or point (indices/crypto) */
+  pipSize: number;
+  pipLabel: 'pips' | 'pts';
 }
 
 export interface Candle {

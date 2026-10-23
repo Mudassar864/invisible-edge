@@ -182,7 +182,7 @@ export default function PaperTradingDock({
             type="button"
             className="dock-btn"
             onClick={onResetAccount}
-            style={{ padding: '3px 8px', fontSize: '11.5px', color: 'var(--text-muted)' }}
+            style={{ padding: '3px 8px', fontSize: '11.5px' }}
             title="Set or Reset Paper Trading Balance & History"
           >
             <span className="label-long">Set Balance / Reset</span>

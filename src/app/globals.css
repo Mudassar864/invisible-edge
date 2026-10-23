@@ -1737,6 +1737,10 @@ table.paper-table tr:hover td {
     flex-wrap: wrap;
     row-gap: 4px;
   }
+  /* Collapsed: just the title row, the chart gets the space back */
+  #paper-panel.collapsed .paper-metrics {
+    display: none;
+  }
 }
 
 /* Tall tablets in portrait: room for a bigger trading panel */
@@ -1892,9 +1896,31 @@ table.paper-table tr:hover td {
     font-size: 12px;
   }
 
-  /* Legend: drop the long date-range line so the card doesn't cover the chart */
-  .legend .legend-meta {
+  /* Legend: one compact OHLC line, no date-range / bar-time, so it doesn't cover the chart */
+  .legend {
+    top: 6px;
+    left: 6px;
+    gap: 4px;
+    max-width: calc(100% - 12px);
+  }
+  .legend .legend-meta,
+  .legend .ohlc-time {
     display: none;
+  }
+  .legend-card {
+    padding: 4px 8px;
+    max-width: 100%;
+  }
+  .legend-title {
+    font-size: 12px;
+    margin-bottom: 1px;
+  }
+  .ohlc-row {
+    flex-wrap: nowrap;
+    gap: 7px;
+    font-size: 10.5px;
+    white-space: nowrap;
+    overflow: hidden;
   }
 
   /* Overlays that would cover the legend / quick-trade buttons */
@@ -1928,6 +1954,11 @@ table.paper-table tr:hover td {
 }
 
 /* Very narrow phones (iPhone SE / small Android) */
+@media (max-width: 420px) {
+  .legend .ohlc-pct {
+    display: none;
+  }
+}
 @media (max-width: 380px) {
   .tv-trade-btn {
     min-width: 60px;

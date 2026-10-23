@@ -563,6 +563,8 @@ export default function TradingTerminal() {
     const series = candleSeriesRef.current;
     if (!series) return;
     const list = activeBars();
+    // On narrow screens the trade line already carries this info; keep just the arrow
+    const showText = (chartContainerRef.current?.clientWidth ?? 1000) >= 640;
     const markers = paperRef.current.positions
       .filter(p => p.instrument === instrumentRef.current && p.openTime)
       .map(p => {
@@ -572,7 +574,9 @@ export default function TradingTerminal() {
           position: (p.side === 'buy' ? 'belowBar' : 'aboveBar') as 'belowBar' | 'aboveBar',
           color: p.side === 'buy' ? '#089981' : '#f23645',
           shape: (p.side === 'buy' ? 'arrowUp' : 'arrowDown') as 'arrowUp' | 'arrowDown',
-          text: `${p.side.toUpperCase()} ${p.lots} @ ${formatPrice(p.entryPrice, p.instrument)}`,
+          text: showText
+            ? `${p.side.toUpperCase()} ${p.lots} @ ${formatPrice(p.entryPrice, p.instrument)}`
+            : '',
         };
       })
       .sort((a, b) => Number(a.time) - Number(b.time));
@@ -944,6 +948,12 @@ export default function TradingTerminal() {
     const TP_COLOR = '#26de81';
     const SL_COLOR = '#ff6b78';
     const INVALID_COLOR = '#787b86';
+    // Narrow charts (phones): shorter labels so tags and their buttons fit on screen
+    const compact = pane.w < 560;
+    const buttonRoom = (count: number) => count * ((isCoarsePointer() ? 34 : 30) + 4);
+    /** Right edge for a row of `count` buttons left of a tag; falls back to the chart's left edge. */
+    const buttonsRight = (tagLeft: number, count: number) =>
+      tagLeft - 4 - buttonRoom(count) < 6 ? 6 + buttonRoom(count) : tagLeft - 4;
 
     /** Draws the TP and SL lines of a position/order (or the level being dragged) and their remove buttons. */
     const drawLevels = (
@@ -976,7 +986,8 @@ export default function TradingTerminal() {
           price
         );
         const pips = ((price - refPrice) * (isLong ? 1 : -1)) / pip;
-        const text = `${kind.toUpperCase()} ${formatPrice(price)} · ${pips >= 0 ? '+' : ''}${pips.toFixed(1)} ${pipLabel} · ${fmtMoney(pnl)}${valid ? '' : ' · invalid'}`;
+        const pipsText = compact ? '' : ` · ${pips >= 0 ? '+' : ''}${pips.toFixed(1)} ${pipLabel}`;
+        const text = `${kind.toUpperCase()} ${formatPrice(price)}${pipsText} · ${fmtMoney(pnl)}${valid ? '' : ' · invalid'}`;
         const color = valid ? (kind === 'tp' ? TP_COLOR : SL_COLOR) : INVALID_COLOR;
         const drawn = drawTagLine(
           price,
@@ -986,7 +997,7 @@ export default function TradingTerminal() {
           { kind, owner, id }
         );
         if (drawn && selected && !g) {
-          lineButton('×', drawn.left - 4, drawn.y, kind === 'tp' ? '#089981' : '#f23645', {
+          lineButton('×', buttonsRight(drawn.left, 1), drawn.y, kind === 'tp' ? '#089981' : '#f23645', {
             kind: kind === 'tp' ? 'remove-tp' : 'remove-sl',
             owner,
             id,
@@ -1025,12 +1036,15 @@ export default function TradingTerminal() {
       const entry = drawTagLine(
         pos.entryPrice,
         col,
-        `${pos.side.toUpperCase()} ${pos.lots} @ ${formatPrice(pos.entryPrice)} | ${fmtMoney(pnl)}`,
+        compact
+          ? `${pos.side.toUpperCase()} ${pos.lots} · ${fmtMoney(pnl)}`
+          : `${pos.side.toUpperCase()} ${pos.lots} @ ${formatPrice(pos.entryPrice)} | ${fmtMoney(pnl)}`,
         { width: isSel ? 2.2 : 1.4 },
         { kind: 'entry', owner: 'pos', id: pos.id }
       );
       if (entry && isSel) {
-        const editLeft = lineButton('✎', entry.left - 4, entry.y, '#434651', {
+        const count = 1 + (pos.tp == null ? 1 : 0) + (pos.sl == null ? 1 : 0);
+        const editLeft = lineButton('✎', buttonsRight(entry.left, count), entry.y, '#434651', {
           kind: 'edit',
           owner: 'pos',
           id: pos.id,
@@ -1046,11 +1060,16 @@ export default function TradingTerminal() {
       const line = drawTagLine(
         ord.price,
         '#f2b94b',
-        `${ord.side.toUpperCase()} ${ord.type.toUpperCase()} ${ord.lots} @ ${formatPrice(ord.price)}`,
+        compact
+          ? `${ord.side.toUpperCase()} ${ord.type.toUpperCase()} ${ord.lots}`
+          : `${ord.side.toUpperCase()} ${ord.type.toUpperCase()} ${ord.lots} @ ${formatPrice(ord.price)}`,
         { dashed: true, width: isSel ? 2.2 : 1.4, icon: '⇅' },
         { kind: 'order', owner: 'ord', id: ord.id }
       );
-      if (line && isSel) drawAddButtons('ord', ord.id, ord, line.left - 4, line.y);
+      if (line && isSel) {
+        const count = (ord.tp == null ? 1 : 0) + (ord.sl == null ? 1 : 0);
+        drawAddButtons('ord', ord.id, ord, buttonsRight(line.left, count), line.y);
+      }
     }
     ctx.restore();
 
@@ -1737,6 +1756,8 @@ export default function TradingTerminal() {
       const ctx = canvas.getContext('2d');
       if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       drawAll();
+      // Marker labels depend on width (hidden on phones), e.g. after rotating the device
+      syncTradeMarkers();
     });
     ro.observe(container);
 
@@ -1744,7 +1765,7 @@ export default function TradingTerminal() {
       ro.disconnect();
       chart.remove();
     };
-  }, [mounted, drawAll]);
+  }, [mounted, drawAll, syncTradeMarkers]);
 
   // Sync volume indicator visibility
   useEffect(() => {
@@ -3818,7 +3839,9 @@ export default function TradingTerminal() {
                 <div className="ohlc-row">
                   {legendBar ? (
                     <>
-                      <span style={{ color: '#9ba0ab' }}>{fmtUtc(legendBar.time)} UTC</span>
+                      <span className="ohlc-time" style={{ color: '#9ba0ab' }}>
+                        {fmtUtc(legendBar.time)} UTC
+                      </span>
                       <span>
                         <span className="ohlc-label">O</span>{' '}
                         <span className={barUp ? 'up' : 'down'}>{formatPrice(legendBar.open)}</span>
@@ -3834,8 +3857,11 @@ export default function TradingTerminal() {
                       <span>
                         <span className="ohlc-label">C</span>{' '}
                         <span className={barUp ? 'up' : 'down'}>
-                          {formatPrice(legendBar.close)} ({barPctNum > 0 ? '+' : ''}
-                          {barPct}%)
+                          {formatPrice(legendBar.close)}{' '}
+                          <span className="ohlc-pct">
+                            ({barPctNum > 0 ? '+' : ''}
+                            {barPct}%)
+                          </span>
                         </span>
                       </span>
                     </>

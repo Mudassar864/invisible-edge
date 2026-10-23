@@ -10,3 +10,6 @@ server.js
 candle_window.js
 resample_m1.js
 download_all_csv.js
+
+# Separate project (own git repo) living in this folder
+invisible-skills

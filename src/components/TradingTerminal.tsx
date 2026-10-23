@@ -908,14 +908,65 @@ export default function TradingTerminal() {
       return { left: tx, y };
     };
 
+    // Finger-sized buttons on touch screens
+    const btnH = isCoarsePointer() ? 28 : 20;
+
+    // HTML overlays drawn above this canvas (legend card, quick Buy/Sell, indicator row).
+    // Buttons underneath them can't be tapped, so rows that would land there get moved.
+    const containerRect = container.getBoundingClientRect();
+    const blockers = Array.from(
+      container.parentElement?.querySelectorAll(
+        '.legend .legend-card, .legend .tv-quick-trade, .legend .tv-indicator-row'
+      ) ?? []
+    )
+      .map(el => el.getBoundingClientRect())
+      .filter(r => r.width > 0 && r.height > 0)
+      .map(r => ({
+        left: r.left - containerRect.left,
+        right: r.right - containerRect.left,
+        top: r.top - containerRect.top,
+        bottom: r.bottom - containerRect.top,
+      }));
+    /** y for a row of buttons spanning [left, right] on a line at lineY, clear of the overlays. */
+    const clearRowY = (lineY: number, left: number, right: number) => {
+      const hits = (y: number) =>
+        blockers.filter(
+          b => left < b.right && right > b.left && y - btnH / 2 < b.bottom && y + btnH / 2 > b.top
+        );
+      let y = lineY;
+      for (let i = 0; i < 4; i++) {
+        const over = hits(y);
+        if (!over.length) break;
+        y = Math.max(...over.map(b => b.bottom)) + btnH / 2 + 4;
+      }
+      return y + btnH / 2 > pane.h ? lineY : y;
+    };
+
     /** Small solid button drawn on a line, ending at rightX; returns its left x. */
-    const lineButton = (label: string, rightX: number, y: number, bg: string, hit: TradeHit) => {
+    const lineButton = (
+      label: string,
+      rightX: number,
+      y: number,
+      bg: string,
+      hit: TradeHit,
+      lineY: number = y
+    ) => {
       ctx.save();
       ctx.font = tagFont;
-      // Finger-sized buttons on touch screens
-      const h = isCoarsePointer() ? 28 : 20;
+      const h = btnH;
       const w = Math.max(isCoarsePointer() ? 34 : 24, ctx.measureText(label).width + 14);
       const left = rightX - w;
+      if (lineY !== y) {
+        // Moved clear of an overlay: connect the button back to its line
+        ctx.strokeStyle = bg;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.moveTo(left + w / 2, lineY);
+        ctx.lineTo(left + w / 2, y - h / 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
       ctx.beginPath();
       if (typeof ctx.roundRect === 'function') ctx.roundRect(left, y - h / 2, w, h, 3);
       else ctx.rect(left, y - h / 2, w, h);
@@ -997,11 +1048,16 @@ export default function TradingTerminal() {
           { kind, owner, id }
         );
         if (drawn && selected && !g) {
-          lineButton('×', buttonsRight(drawn.left, 1), drawn.y, kind === 'tp' ? '#089981' : '#f23645', {
-            kind: kind === 'tp' ? 'remove-tp' : 'remove-sl',
-            owner,
-            id,
-          });
+          const right = buttonsRight(drawn.left, 1);
+          const rowY = clearRowY(drawn.y, right - buttonRoom(1), right);
+          lineButton(
+            '×',
+            right,
+            rowY,
+            kind === 'tp' ? '#089981' : '#f23645',
+            { kind: kind === 'tp' ? 'remove-tp' : 'remove-sl', owner, id },
+            drawn.y
+          );
         }
       }
     };
@@ -1012,18 +1068,22 @@ export default function TradingTerminal() {
       id: string,
       levels: { tp: number | null; sl: number | null },
       rightX: number,
-      y: number
+      y: number,
+      lineY: number = y
     ) => {
       let x = rightX;
       for (const kind of ['sl', 'tp'] as const) {
         const dragging = ghost && ghost.owner === owner && ghost.id === id && ghost.kind === kind;
         if (levels[kind] != null || dragging) continue;
         x =
-          lineButton(kind.toUpperCase(), x, y, kind === 'tp' ? '#089981' : '#f23645', {
-            kind: kind === 'tp' ? 'add-tp' : 'add-sl',
-            owner,
-            id,
-          }) - 4;
+          lineButton(
+            kind.toUpperCase(),
+            x,
+            y,
+            kind === 'tp' ? '#089981' : '#f23645',
+            { kind: kind === 'tp' ? 'add-tp' : 'add-sl', owner, id },
+            lineY
+          ) - 4;
       }
     };
 
@@ -1044,12 +1104,17 @@ export default function TradingTerminal() {
       );
       if (entry && isSel) {
         const count = 1 + (pos.tp == null ? 1 : 0) + (pos.sl == null ? 1 : 0);
-        const editLeft = lineButton('✎', buttonsRight(entry.left, count), entry.y, '#434651', {
-          kind: 'edit',
-          owner: 'pos',
-          id: pos.id,
-        });
-        drawAddButtons('pos', pos.id, pos, editLeft - 4, entry.y);
+        const right = buttonsRight(entry.left, count);
+        const rowY = clearRowY(entry.y, right - buttonRoom(count), right);
+        const editLeft = lineButton(
+          '✎',
+          right,
+          rowY,
+          '#434651',
+          { kind: 'edit', owner: 'pos', id: pos.id },
+          entry.y
+        );
+        drawAddButtons('pos', pos.id, pos, editLeft - 4, rowY, entry.y);
       }
     }
 
@@ -1068,7 +1133,9 @@ export default function TradingTerminal() {
       );
       if (line && isSel) {
         const count = (ord.tp == null ? 1 : 0) + (ord.sl == null ? 1 : 0);
-        drawAddButtons('ord', ord.id, ord, buttonsRight(line.left, count), line.y);
+        const right = buttonsRight(line.left, count);
+        const rowY = clearRowY(line.y, right - buttonRoom(count), right);
+        drawAddButtons('ord', ord.id, ord, right, rowY, line.y);
       }
     }
     ctx.restore();
@@ -2755,11 +2822,47 @@ export default function TradingTerminal() {
       saveDrawings();
     };
 
+    // The OS interrupted the gesture (incoming call, system swipe…): drop TP/SL previews
+    // instead of applying them, and keep whatever a drawing drag had reached.
+    const onCancel = () => {
+      isChartPointerDownRef.current = false;
+      if (!dragRef.current) return;
+      if (dragRef.current.paperLine) {
+        dragRef.current = null;
+        levelGhostRef.current = null;
+        // An order line may have been moved live; persist where it ended up
+        savePaper(paperRef.current);
+        drawAll();
+        return;
+      }
+      dragRef.current = null;
+      saveDrawings();
+    };
+
+    // The chart library pans on raw touch events, which preventDefault on pointer events
+    // doesn't stop (unlike mouse events). While we own a drag (TP/SL, order, drawing
+    // handle), keep its touches away from the chart so it doesn't scroll under the finger.
+    const wrapper = document.getElementById('chart-wrapper');
+    const blockChartTouch = (e: TouchEvent) => {
+      if (!dragRef.current) return;
+      e.stopPropagation();
+      if (e.cancelable) e.preventDefault();
+    };
+    const touchOpts: AddEventListenerOptions = { capture: true, passive: false };
+
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    wrapper?.addEventListener('touchstart', blockChartTouch, touchOpts);
+    wrapper?.addEventListener('touchmove', blockChartTouch, touchOpts);
+    wrapper?.addEventListener('touchend', blockChartTouch, touchOpts);
     return () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      wrapper?.removeEventListener('touchstart', blockChartTouch, touchOpts);
+      wrapper?.removeEventListener('touchmove', blockChartTouch, touchOpts);
+      wrapper?.removeEventListener('touchend', blockChartTouch, touchOpts);
     };
   }, [
     mounted,

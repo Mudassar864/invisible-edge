@@ -8,3 +8,6 @@ csv_exports/
 
 .vercel
 .env*
+
+# Separate project with its own git repo
+invisible-skills/

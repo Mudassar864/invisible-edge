@@ -83,6 +83,20 @@ export default function TopHeaderBar({
       </div>
 
       <div className="group group-timeframes">
+        {/* Compact dropdown shown instead of the button row on phones */}
+        <select
+          className="tf-select"
+          value={timeframe}
+          onChange={e => onSelectTimeframe(e.target.value as TimeframeId)}
+          title="Select Timeframe"
+          aria-label="Timeframe"
+        >
+          {TIMEFRAME_BUTTONS.map(tf => (
+            <option key={tf.id} value={tf.id}>
+              {tf.label}
+            </option>
+          ))}
+        </select>
         {TIMEFRAME_BUTTONS.map(tf => (
           <button
             key={tf.id}

@@ -91,14 +91,16 @@ export default function PaperTradingDock({
             className={`paper-tab ${tab === 'orders' ? 'active' : ''}`}
             onClick={() => setTab('orders')}
           >
-            Working Orders (<span>{paper.orders.length}</span>)
+            <span className="label-long">Working Orders</span>
+            <span className="label-short">Orders</span> (<span>{paper.orders.length}</span>)
           </button>
           <button
             type="button"
             className={`paper-tab ${tab === 'history' ? 'active' : ''}`}
             onClick={() => setTab('history')}
           >
-            Account History (<span>{paper.history.length}</span>)
+            <span className="label-long">Account History</span>
+            <span className="label-short">History</span> (<span>{paper.history.length}</span>)
           </button>
         </div>
 
@@ -156,6 +158,7 @@ export default function PaperTradingDock({
           </div>
           <button
             type="button"
+            className="dock-btn"
             onClick={onOpenNewOrder}
             style={{
               padding: '3px 8px',
@@ -169,6 +172,7 @@ export default function PaperTradingDock({
           </button>
           <button
             type="button"
+            className="dock-btn"
             onClick={onCloseAll}
             style={{ padding: '3px 8px', fontSize: '11.5px' }}
           >
@@ -176,11 +180,13 @@ export default function PaperTradingDock({
           </button>
           <button
             type="button"
+            className="dock-btn"
             onClick={onResetAccount}
             style={{ padding: '3px 8px', fontSize: '11.5px', color: 'var(--text-muted)' }}
             title="Set or Reset Paper Trading Balance & History"
           >
-            Set Balance / Reset
+            <span className="label-long">Set Balance / Reset</span>
+            <span className="label-short">Reset</span>
           </button>
         </div>
       </div>
@@ -213,16 +219,16 @@ export default function PaperTradingDock({
                   const pnl = calcPositionPnl(pos, mark);
                   return (
                     <tr key={pos.id}>
-                      <td>
+                      <td data-label="Symbol" className="cell-symbol">
                         <strong>{pos.instrument.toUpperCase()}</strong>
                       </td>
-                      <td>
+                      <td data-label="Side">
                         <span className={`badge-side ${pos.side}`}>{pos.side.toUpperCase()}</span>
                       </td>
-                      <td>{pos.lots}</td>
-                      <td>{formatPrice(pos.entryPrice, pos.instrument)}</td>
-                      <td>{formatPrice(mark, pos.instrument)}</td>
-                      <td>
+                      <td data-label="Lots">{pos.lots}</td>
+                      <td data-label="Entry">{formatPrice(pos.entryPrice, pos.instrument)}</td>
+                      <td data-label="Current">{formatPrice(mark, pos.instrument)}</td>
+                      <td data-label="Take Profit">
                         <input
                           className="inline-price-input"
                           type="number"
@@ -243,7 +249,7 @@ export default function PaperTradingDock({
                           }}
                         />
                       </td>
-                      <td>
+                      <td data-label="Stop Loss">
                         <input
                           className="inline-price-input"
                           type="number"
@@ -264,10 +270,10 @@ export default function PaperTradingDock({
                           }}
                         />
                       </td>
-                      <td className={pnl >= 0 ? 'up' : 'down'}>
+                      <td data-label="Unrealized P&amp;L" className={pnl >= 0 ? 'up' : 'down'}>
                         <strong>{fmtMoney(pnl)}</strong>
                       </td>
-                      <td>
+                      <td data-label="Actions" className="cell-actions">
                         <button
                           type="button"
                           onClick={() => onEditPosition(pos.id)}
@@ -322,18 +328,18 @@ export default function PaperTradingDock({
               <tbody>
                 {paper.orders.map(ord => (
                   <tr key={ord.id}>
-                    <td>
+                    <td data-label="Symbol" className="cell-symbol">
                       <strong>{ord.instrument.toUpperCase()}</strong>
                     </td>
-                    <td style={{ textTransform: 'uppercase' }}>{ord.type}</td>
-                    <td>
+                    <td data-label="Type" style={{ textTransform: 'uppercase' }}>{ord.type}</td>
+                    <td data-label="Side">
                       <span className={`badge-side ${ord.side}`}>{ord.side.toUpperCase()}</span>
                     </td>
-                    <td>{ord.lots}</td>
-                    <td>{formatPrice(ord.price, ord.instrument)}</td>
-                    <td>{ord.tp ? formatPrice(ord.tp, ord.instrument) : '-'}</td>
-                    <td>{ord.sl ? formatPrice(ord.sl, ord.instrument) : '-'}</td>
-                    <td>
+                    <td data-label="Lots">{ord.lots}</td>
+                    <td data-label="Order Price">{formatPrice(ord.price, ord.instrument)}</td>
+                    <td data-label="TP">{ord.tp ? formatPrice(ord.tp, ord.instrument) : '-'}</td>
+                    <td data-label="SL">{ord.sl ? formatPrice(ord.sl, ord.instrument) : '-'}</td>
+                    <td data-label="Action" className="cell-actions">
                       <button
                         type="button"
                         onClick={() => onCancelOrder(ord.id)}
@@ -370,18 +376,18 @@ export default function PaperTradingDock({
               <tbody>
                 {paper.history.map((h, idx) => (
                   <tr key={`${h.id}-${idx}`}>
-                    <td style={{ color: 'var(--text-muted)' }}>{h.closedAt}</td>
-                    <td>
+                    <td data-label="Time" className="cell-time" style={{ color: 'var(--text-muted)' }}>{h.closedAt}</td>
+                    <td data-label="Symbol" className="cell-symbol">
                       <strong>{h.instrument.toUpperCase()}</strong>
                     </td>
-                    <td>
+                    <td data-label="Side">
                       <span className={`badge-side ${h.side}`}>{h.side.toUpperCase()}</span>
                     </td>
-                    <td>{h.lots}</td>
-                    <td>{formatPrice(h.entryPrice, h.instrument)}</td>
-                    <td>{formatPrice(h.exitPrice, h.instrument)}</td>
-                    <td>{h.reason}</td>
-                    <td className={h.pnl >= 0 ? 'up' : 'down'}>
+                    <td data-label="Lots">{h.lots}</td>
+                    <td data-label="Entry">{formatPrice(h.entryPrice, h.instrument)}</td>
+                    <td data-label="Exit">{formatPrice(h.exitPrice, h.instrument)}</td>
+                    <td data-label="Reason">{h.reason}</td>
+                    <td data-label="Realized P&amp;L" className={h.pnl >= 0 ? 'up' : 'down'}>
                       <strong>{fmtMoney(h.pnl)}</strong>
                     </td>
                   </tr>

@@ -49,6 +49,18 @@ const RR_TOOLS = new Set(['longpos', 'shortpos']);
  */
 const TRADE_WITH_SPREAD = false;
 
+/** True on touch-first devices (phones/tablets): hit areas for lines and handles get bigger. */
+let coarsePointerCache: boolean | null = null;
+function isCoarsePointer(): boolean {
+  if (coarsePointerCache == null) {
+    coarsePointerCache =
+      typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
+  }
+  return coarsePointerCache;
+}
+/** Pointer tolerance in px: a fingertip needs a lot more room than a mouse cursor. */
+const touchSlop = (mousePx: number) => (isCoarsePointer() ? Math.max(mousePx, 14) : mousePx);
+
 // Interactive pieces of paper-trading lines on the chart
 type TradeOwner = 'pos' | 'ord';
 type TradeTagKind =
@@ -896,18 +908,20 @@ export default function TradingTerminal() {
     const lineButton = (label: string, rightX: number, y: number, bg: string, hit: TradeHit) => {
       ctx.save();
       ctx.font = tagFont;
-      const w = Math.max(24, ctx.measureText(label).width + 14);
+      // Finger-sized buttons on touch screens
+      const h = isCoarsePointer() ? 28 : 20;
+      const w = Math.max(isCoarsePointer() ? 34 : 24, ctx.measureText(label).width + 14);
       const left = rightX - w;
       ctx.beginPath();
-      if (typeof ctx.roundRect === 'function') ctx.roundRect(left, y - 10, w, 20, 3);
-      else ctx.rect(left, y - 10, w, 20);
+      if (typeof ctx.roundRect === 'function') ctx.roundRect(left, y - h / 2, w, h, 3);
+      else ctx.rect(left, y - h / 2, w, h);
       ctx.fillStyle = bg;
       ctx.fill();
       ctx.fillStyle = '#ffffff';
       ctx.textAlign = 'center';
       ctx.fillText(label, left + w / 2, y + 4);
       ctx.restore();
-      paperTagRectsRef.current.push({ ...hit, x: left, y: y - 10, w, h: 20 });
+      paperTagRectsRef.current.push({ ...hit, x: left, y: y - h / 2, w, h });
       return left;
     };
 
@@ -2358,7 +2372,7 @@ export default function TradingTerminal() {
     (d: DrawingItem, x: number, y: number): BoxHandle | null => {
       if (!BOX_TOOLS.has(d.type)) return null;
       for (const h of getBoxHandles(d)) {
-        if (Math.hypot(x - h.x, y - h.y) <= 8) return h;
+        if (Math.hypot(x - h.x, y - h.y) <= touchSlop(8)) return h;
       }
       return null;
     },
@@ -2371,7 +2385,7 @@ export default function TradingTerminal() {
       const rr = getRRGeometry(d);
       if (!rr) return null;
       for (const h of rr.handles) {
-        if (Math.hypot(x - h.x, y - h.y) <= 9) return h;
+        if (Math.hypot(x - h.x, y - h.y) <= touchSlop(9)) return h;
       }
       return null;
     },
@@ -2384,7 +2398,7 @@ export default function TradingTerminal() {
       for (let i = 0; i < d.points.length; i++) {
         const px = xForTime(d.points[i].time);
         const py = yForPrice(d.points[i].price);
-        if (px != null && py != null && Math.hypot(x - px, y - py) <= 8) return i;
+        if (px != null && py != null && Math.hypot(x - px, y - py) <= touchSlop(8)) return i;
       }
       return -1;
     },
@@ -2419,10 +2433,10 @@ export default function TradingTerminal() {
         const b = pts[1];
         if (!a || a.x == null || a.y == null) continue;
 
-        if (d.type === 'hline' && Math.abs(y - a.y) < 7) return d;
-        if (d.type === 'hray' && Math.abs(y - a.y) < 7 && x >= a.x - 7) return d;
-        if (d.type === 'vline' && Math.abs(x - a.x) < 7) return d;
-        if (d.type === 'crossline' && (Math.abs(y - a.y) < 7 || Math.abs(x - a.x) < 7)) return d;
+        if (d.type === 'hline' && Math.abs(y - a.y) < touchSlop(7)) return d;
+        if (d.type === 'hray' && Math.abs(y - a.y) < touchSlop(7) && x >= a.x - touchSlop(7)) return d;
+        if (d.type === 'vline' && Math.abs(x - a.x) < touchSlop(7)) return d;
+        if (d.type === 'crossline' && (Math.abs(y - a.y) < touchSlop(7) || Math.abs(x - a.x) < touchSlop(7))) return d;
 
         if (
           (d.type === 'trend' ||
@@ -2434,7 +2448,7 @@ export default function TradingTerminal() {
           b?.y != null
         ) {
           const bxSeg = Math.hypot(b.x - a.x, b.y - a.y) < 24 ? a.x + 24 : b.x;
-          if (distToSeg(x, y, { x: a.x, y: a.y }, { x: bxSeg, y: b.y }) < 8) return d;
+          if (distToSeg(x, y, { x: a.x, y: a.y }, { x: bxSeg, y: b.y }) < touchSlop(8)) return d;
         }
 
         if (BOX_TOOLS.has(d.type)) {
@@ -2458,7 +2472,7 @@ export default function TradingTerminal() {
 
         if (d.type === 'channel' && b?.x != null && b?.y != null) {
           const bxChan = Math.abs(b.x - a.x) < 28 ? a.x + 28 : b.x;
-          if (distToSeg(x, y, { x: a.x, y: a.y }, { x: bxChan, y: b.y }) < 8) return d;
+          if (distToSeg(x, y, { x: a.x, y: a.y }, { x: bxChan, y: b.y }) < touchSlop(8)) return d;
           const offsetPrice = d.points[2]
             ? d.points[2].price - a.price
             : (b.price - a.price) * 0.4;
@@ -2516,9 +2530,15 @@ export default function TradingTerminal() {
     (x: number, y: number): TradeHit | null => {
       // Buttons are registered after tags, so check newest first
       const tags = paperTagRectsRef.current;
+      const pad = isCoarsePointer() ? 6 : 0;
       for (let i = tags.length - 1; i >= 0; i--) {
         const tag = tags[i];
-        if (x >= tag.x && x <= tag.x + tag.w && y >= tag.y && y <= tag.y + tag.h) {
+        if (
+          x >= tag.x - pad &&
+          x <= tag.x + tag.w + pad &&
+          y >= tag.y - pad &&
+          y <= tag.y + tag.h + pad
+        ) {
           return { kind: tag.kind, owner: tag.owner, id: tag.id };
         }
       }
@@ -2527,7 +2547,7 @@ export default function TradingTerminal() {
       const near = (price: number | null | undefined) => {
         if (price == null) return false;
         const ly = yForPrice(price);
-        return ly != null && Math.abs(ly - y) <= 4;
+        return ly != null && Math.abs(ly - y) <= touchSlop(4);
       };
       const inst = instrumentRef.current;
       for (const pos of paperRef.current.positions) {
@@ -2564,7 +2584,7 @@ export default function TradingTerminal() {
         // Entry lines (filled price), remove and edit buttons are click-only
         if (kind === 'entry' || kind === 'edit' || kind === 'remove-tp' || kind === 'remove-sl') return;
         if (!line.moved) {
-          if (pt.y == null || Math.abs(pt.y - line.pressY) < 3) return;
+          if (pt.y == null || Math.abs(pt.y - line.pressY) < (isCoarsePointer() ? 6 : 3)) return;
           line.moved = true;
         }
         const p = PRECISION_MAP[instrumentRef.current]?.precision ?? 5;

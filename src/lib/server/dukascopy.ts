@@ -1,8 +1,7 @@
 import { getHistoricalRates, instrumentMetaData } from 'dukascopy-node';
 import os from 'os';
 import path from 'path';
-import { TIMEFRAME_SECONDS } from '@/config/instruments';
-import { Candle, InstrumentId, LiveTick, TimeframeId } from '@/types/trading';
+import { Candle, InstrumentId, LiveTick } from '@/types/trading';
 
 // Serverless filesystems are read-only except the temp dir; locally keep the cache in the project
 const CACHE_DIR = process.env.VERCEL
@@ -47,41 +46,19 @@ if (!g.__dukascopyFetchPatched) {
 const META = instrumentMetaData as Record<string, any>;
 
 /**
- * Native Dukascopy timeframe to download for each chart timeframe.
- * m3 and h2 don't exist upstream, so they're aggregated from m1 / h1.
+ * Downloads finished 1-minute bars for [fromSec, toSec) from Dukascopy's history files.
+ * Only used to top up MongoDB; charts themselves are served from the database.
  */
-const SOURCE_TIMEFRAME: Record<TimeframeId, 'm1' | 'm5' | 'm15' | 'm30' | 'h1' | 'h4' | 'd1'> = {
-  m1: 'm1',
-  m3: 'm1',
-  m5: 'm5',
-  m15: 'm15',
-  m30: 'm30',
-  h1: 'h1',
-  h2: 'h1',
-  h4: 'h4',
-  d1: 'd1',
-};
-
-const DAY_MS = 86_400_000;
-const MAX_CHUNKS = 5;
-
-function dataStartMs(instrument: InstrumentId): number {
-  const meta = META[instrument];
-  const start = Date.parse(meta?.startHourForTicks || meta?.startMonthForHourlyCandles || '');
-  return Number.isFinite(start) ? start : Date.parse('2010-01-01T00:00:00Z');
-}
-
-async function fetchRange(
+export async function fetchMinuteRange(
   instrument: InstrumentId,
-  timeframe: (typeof SOURCE_TIMEFRAME)[TimeframeId],
-  fromMs: number,
-  toMs: number
+  fromSec: number,
+  toSec: number
 ): Promise<Candle[]> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const raw = (await (getHistoricalRates as any)({
     instrument,
-    dates: { from: new Date(fromMs), to: new Date(toMs) },
-    timeframe,
+    dates: { from: new Date(fromSec * 1000), to: new Date(toSec * 1000) },
+    timeframe: 'm1',
     format: 'json',
     priceType: 'bid',
     volumes: true,
@@ -105,8 +82,10 @@ async function fetchRange(
   const out: Candle[] = [];
   for (const bar of raw || []) {
     if (!Number.isFinite(bar.timestamp) || !Number.isFinite(bar.close)) continue;
+    const time = Math.floor(bar.timestamp / 1000);
+    if (time < fromSec || time >= toSec) continue;
     out.push({
-      time: Math.floor(bar.timestamp / 1000),
+      time,
       open: bar.open,
       high: bar.high,
       low: bar.low,
@@ -115,150 +94,6 @@ async function fetchRange(
     });
   }
   return out;
-}
-
-function aggregate(bars: Candle[], bucketSec: number): Candle[] {
-  const out: Candle[] = [];
-  let cur: Candle | null = null;
-  for (const bar of bars) {
-    const bucket = Math.floor(bar.time / bucketSec) * bucketSec;
-    if (!cur || cur.time !== bucket) {
-      if (cur) out.push(cur);
-      cur = { ...bar, time: bucket };
-    } else {
-      if (bar.high > cur.high) cur.high = bar.high;
-      if (bar.low < cur.low) cur.low = bar.low;
-      cur.close = bar.close;
-      cur.volume += bar.volume;
-    }
-  }
-  if (cur) out.push(cur);
-  for (const bar of out) bar.volume = Number(bar.volume.toFixed(5));
-  return out;
-}
-
-function sortedUnique(bars: Candle[]): Candle[] {
-  bars.sort((a, b) => a.time - b.time);
-  const out: Candle[] = [];
-  for (const bar of bars) {
-    if (out.length && out[out.length - 1].time === bar.time) out[out.length - 1] = bar;
-    else out.push(bar);
-  }
-  return out;
-}
-
-/**
- * Walks backwards from `endMs` in growing chunks until `need` source bars are collected
- * (markets close on weekends/holidays, so a fixed span isn't enough).
- */
-async function fetchBackward(
-  instrument: InstrumentId,
-  timeframe: TimeframeId,
-  endMs: number,
-  need: number
-): Promise<{ bars: Candle[]; reachedStart: boolean }> {
-  const source = SOURCE_TIMEFRAME[timeframe];
-  const sourceMs = TIMEFRAME_SECONDS[source] * 1000;
-  const startMs = dataStartMs(instrument);
-  let span = Math.max(need * sourceMs * 1.5, source === 'd1' ? 30 * DAY_MS : 3 * DAY_MS);
-  let end = endMs;
-  let bars: Candle[] = [];
-
-  for (let i = 0; i < MAX_CHUNKS && bars.length < need && end > startMs; i++) {
-    const from = Math.max(startMs, end - span);
-    const chunk = await fetchRange(instrument, source, from, end);
-    bars = chunk.concat(bars);
-    end = from;
-    span *= 2;
-  }
-  return { bars: sortedUnique(bars), reachedStart: end <= startMs };
-}
-
-export async function getCandleWindow(
-  instrument: InstrumentId,
-  timeframe: TimeframeId,
-  {
-    before = null,
-    around = null,
-    limit = 300,
-  }: { before?: number | null; around?: number | null; limit?: number } = {}
-) {
-  const bucketSec = TIMEFRAME_SECONDS[timeframe];
-  const sourceSec = TIMEFRAME_SECONDS[SOURCE_TIMEFRAME[timeframe]];
-  const perBar = Math.max(1, Math.round(bucketSec / sourceSec));
-  const safeLimit = Math.min(5000, Math.max(1, limit));
-  const now = Date.now();
-
-  // For "around", keep ~40% of the window after the target time
-  let endMs = before != null ? before * 1000 : now;
-  if (around != null) {
-    endMs = Math.min(now, (around + Math.ceil(safeLimit * 0.4) * bucketSec * 1.5) * 1000);
-  }
-
-  const need = safeLimit * perBar + perBar;
-  const fetched = await fetchBackward(instrument, timeframe, endMs, need);
-  const { reachedStart } = fetched;
-  let bars = fetched.bars;
-
-  // Latest window: the data must end on an exact, known minute boundary so the live
-  // tick feed can continue from precisely there (no gap, no double-counted ticks).
-  // Upstream source bars (m5..d1) can be unfinished at the tail, so keep only finished
-  // ones and rebuild everything after them from finished minute bars.
-  let liveFrom: number | null = null;
-  const isLatest = before == null && around == null;
-  if (isLatest) {
-    const nowSec = Math.floor(now / 1000);
-    bars = bars.filter(b => b.time + sourceSec <= nowSec);
-    // End of the data we hold, in seconds (exclusive)
-    let dataEndSec = bars.length ? bars[bars.length - 1].time + sourceSec : null;
-    if (sourceSec > 60) {
-      const tailFromSec = dataEndSec ?? Math.floor((endMs - DAY_MS) / 1000);
-      try {
-        const minutes = (await fetchRange(instrument, 'm1', tailFromSec * 1000, now)).filter(
-          b => b.time >= tailFromSec && b.time + 60 <= nowSec
-        );
-        if (minutes.length) {
-          bars = bars.concat(minutes);
-          dataEndSec = minutes[minutes.length - 1].time + 60;
-        }
-      } catch (err) {
-        console.warn(`[dukascopy] could not load minute tail for ${instrument}:`, err);
-      }
-    }
-    // Everything before this instant is in the candles; live ticks take over from here
-    liveFrom = dataEndSec != null ? dataEndSec * 1000 : null;
-  }
-
-  let candles = bucketSec !== sourceSec || isLatest ? aggregate(bars, bucketSec) : bars;
-  if (before != null) candles = candles.filter(bar => bar.time < before);
-  // Drop a leading bucket that only has part of its source bars
-  if (perBar > 1 && candles.length > 1 && bars.length && bars[0].time !== candles[0].time) {
-    candles.shift();
-  }
-
-  let hasMore = !reachedStart;
-  if (candles.length > safeLimit) {
-    if (around != null) {
-      const cIdx = candles.findIndex(c => c.time >= around);
-      const center = cIdx === -1 ? candles.length - 1 : cIdx;
-      const s = Math.max(0, Math.min(candles.length - safeLimit, center - Math.floor(safeLimit / 2)));
-      candles = candles.slice(s, s + safeLimit);
-    } else {
-      candles = candles.slice(-safeLimit);
-    }
-    hasMore = true;
-  }
-
-  return {
-    instrument,
-    timeframe,
-    returnedBars: candles.length,
-    hasMore,
-    firstTime: candles.length ? candles[0].time : null,
-    lastTime: candles.length ? candles[candles.length - 1].time : null,
-    liveFrom,
-    candles,
-  };
 }
 
 function getPriceScale(multiplier: number): number {

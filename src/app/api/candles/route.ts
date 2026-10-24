@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isInstrumentId, isTimeframeId } from '@/config/instruments';
-import { getCandleWindow } from '@/lib/server/dukascopy';
+import { getCandleWindow } from '@/lib/server/history';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';

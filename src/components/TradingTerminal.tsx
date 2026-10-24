@@ -49,6 +49,51 @@ const RR_TOOLS = new Set(['longpos', 'shortpos']);
  */
 const TRADE_WITH_SPREAD = false;
 
+/**
+ * Bar Replay state. `cutoff` is the replay clock: the instant (unix sec, exclusive) up to
+ * which market data has been "revealed". It survives timeframe switches, so every timeframe
+ * shows exactly the same history; a higher-timeframe candle that is still forming at the
+ * cutoff is shown as `partial` (built from 1-minute data) instead of its final values.
+ */
+interface ReplayState {
+  mode: 'off' | 'pick' | 'play' | 'pause';
+  source: Candle[] | null;
+  index: number;
+  origin: number;
+  cutoff: number | null;
+  originTime: number | null;
+  timer: ReturnType<typeof setInterval> | null;
+  partial: Candle | null;
+  partialIndex: number;
+}
+
+/** The candle Bar Replay currently shows at its index (the in-progress one if partial). */
+function replayBar(r: ReplayState): Candle | null {
+  if (r.mode === 'off' || !r.source || r.index < 0) return null;
+  if (r.partial && r.partialIndex === r.index) return r.partial;
+  return r.source[r.index] ?? null;
+}
+
+/** OHLCV of a list of bars merged into one candle starting at `time`. */
+function mergeBars(time: number, bars: Candle[]): Candle {
+  let high = -Infinity;
+  let low = Infinity;
+  let volume = 0;
+  for (const b of bars) {
+    if (b.high > high) high = b.high;
+    if (b.low < low) low = b.low;
+    volume += b.volume;
+  }
+  return {
+    time,
+    open: bars[0].open,
+    high,
+    low,
+    close: bars[bars.length - 1].close,
+    volume: Number(volume.toFixed(5)),
+  };
+}
+
 /** True on touch-first devices (phones/tablets): hit areas for lines and handles get bigger. */
 let coarsePointerCache: boolean | null = null;
 function isCoarsePointer(): boolean {
@@ -364,22 +409,16 @@ export default function TradingTerminal() {
     paperLine?: TradeHit & { pressY: number; moved: boolean };
   } | null>(null);
 
-  const replayRef = useRef<{
-    mode: 'off' | 'pick' | 'play' | 'pause';
-    source: Candle[] | null;
-    index: number;
-    origin: number;
-    currentTime: number | null;
-    originTime: number | null;
-    timer: ReturnType<typeof setInterval> | null;
-  }>({
+  const replayRef = useRef<ReplayState>({
     mode: 'off',
     source: null,
     index: -1,
     origin: 0,
-    currentTime: null,
+    cutoff: null,
     originTime: null,
     timer: null,
+    partial: null,
+    partialIndex: -1,
   });
 
   const paperRef = useRef<PaperAccountState>(paper);
@@ -454,10 +493,9 @@ export default function TradingTerminal() {
 
   // Simulation clock: the replay bar during Bar Replay, otherwise the live bar / wall clock
   const simClock = useCallback((): { time: number; label: string } => {
-    const r = replayRef.current;
-    const replayBar = r.mode !== 'off' && r.source && r.index >= 0 ? r.source[r.index] : null;
-    if (replayBar) {
-      return { time: replayBar.time, label: `${fmtUtc(replayBar.time)} UTC (replay)` };
+    const bar = replayBar(replayRef.current);
+    if (bar) {
+      return { time: bar.time, label: `${fmtUtc(bar.time)} UTC (replay)` };
     }
     const now = Date.now();
     return {
@@ -468,9 +506,8 @@ export default function TradingTerminal() {
 
   // Current executable quotes: in Bar Replay both sides are the replay bar close (bid-only data)
   const currentQuotes = useCallback((): { bid: number | null; ask: number | null } => {
-    const r = replayRef.current;
-    const replayBar = r.mode !== 'off' && r.source && r.index >= 0 ? r.source[r.index] : null;
-    if (replayBar) return { bid: replayBar.close, ask: replayBar.close };
+    const bar = replayBar(replayRef.current);
+    if (bar) return { bid: bar.close, ask: bar.close };
     const fallback = latestBarRef.current?.close ?? null;
     return {
       bid: currentBidRef.current ?? fallback,
@@ -553,8 +590,9 @@ export default function TradingTerminal() {
 
   const activeBars = useCallback(() => {
     const r = replayRef.current;
-    if (r.mode !== 'off' && r.source && r.index >= 0) {
-      return r.source.slice(0, r.index + 1);
+    const shown = replayBar(r);
+    if (shown && r.source) {
+      return r.source.slice(0, r.index).concat(shown);
     }
     return candlesRef.current;
   }, []);
@@ -981,11 +1019,7 @@ export default function TradingTerminal() {
     };
 
     const inst = instrumentRef.current;
-    const isReplaying = replayRef.current.mode !== 'off';
-    const curReplayBar =
-      isReplaying && replayRef.current.source && replayRef.current.index >= 0
-        ? replayRef.current.source[replayRef.current.index]
-        : null;
+    const curReplayBar = replayBar(replayRef.current);
 
     const currentPrice = curReplayBar
       ? curReplayBar.close
@@ -1795,7 +1829,7 @@ export default function TradingTerminal() {
       drawAll();
       const r = replayRef.current;
       if (r.mode !== 'off' && r.mode !== 'pick' && (!param || !param.time)) {
-        setLegendBar(r.source?.[r.index] || latestBarRef.current);
+        setLegendBar(replayBar(r) || latestBarRef.current);
         return;
       }
       if (!param || !param.time) {
@@ -1891,27 +1925,44 @@ export default function TradingTerminal() {
 
   // Bar Replay functions — FREE CHART MOVEMENT & MULTI-TIMEFRAME SUPPORT
   const showReplayIndex = useCallback(
-    (index: number, isInitialPick = false, updateCurrentTime = true) => {
+    (index: number, isInitialPick = false, advanceClock = true) => {
       const r = replayRef.current;
       if (!r.source?.length) return;
-      const clamped = Math.max(0, Math.min(r.source.length - 1, index));
-      const stepped = !isInitialPick && r.index >= 0 && clamped === r.index + 1;
+      const prevIndex = r.index;
+      const prevWasPartial = r.partial != null && r.partialIndex === prevIndex;
+      // Stepping forward from a forming candle first finishes that candle (like TradingView)
+      // instead of jumping past the rest of it
+      const finishing = !isInitialPick && advanceClock && prevWasPartial && index === prevIndex + 1;
+      const clamped = finishing ? prevIndex : Math.max(0, Math.min(r.source.length - 1, index));
+      const stepped =
+        !isInitialPick && prevIndex >= 0 && (finishing || clamped === prevIndex + 1);
       r.index = clamped;
-      const bar = r.source[clamped];
+      const full = r.source[clamped];
 
-      // Track current simulation timestamp: only update when stepping/playing, never override during timeframe switch!
-      if (updateCurrentTime) {
-        r.currentTime = bar.time;
+      // Moving to a bar (step / play / back / jump) sets the replay clock to that bar's close.
+      // A timeframe switch passes advanceClock=false to keep the clock where it was.
+      if (advanceClock) {
+        r.cutoff = full.time + (TIMEFRAME_SECONDS[timeframeRef.current] || 60);
+        r.partial = null;
+        r.partialIndex = -1;
       }
+      // What's on screen: the in-progress candle when the clock is inside this bar
+      const bar = r.partial && r.partialIndex === clamped ? r.partial : full;
 
       const chart = chartRef.current;
       const prevLogical = chart?.timeScale().getVisibleLogicalRange();
 
       if (stepped) {
+        if (prevWasPartial && !finishing) {
+          // The in-progress candle we were showing has now finished: draw its final values
+          const done = r.source[prevIndex];
+          candleSeriesRef.current?.update({ ...done, time: done.time as Time });
+          volumeSeriesRef.current?.update(volPoint(done));
+        }
         candleSeriesRef.current?.update({ ...bar, time: bar.time as Time });
         volumeSeriesRef.current?.update(volPoint(bar));
       } else {
-        const slice = r.source.slice(0, clamped + 1);
+        const slice = r.source.slice(0, clamped).concat(bar);
         adjustingRangeRef.current = true;
         candleSeriesRef.current?.setData(slice.map(b => ({ ...b, time: b.time as Time })));
         volumeSeriesRef.current?.setData(slice.map(volPoint));
@@ -1937,10 +1988,17 @@ export default function TradingTerminal() {
       currentAskRef.current = bar.close;
       setBidPrice(bar.close);
       setAskPrice(bar.close);
+      if (stepped && prevWasPartial && !finishing) {
+        // Check stops/orders against the rest of the bar that was only partly revealed
+        const done = r.source[prevIndex];
+        evaluatePaperOrdersAndStops(instrumentRef.current, done.high, done.low, done.close, done.close);
+      }
       evaluatePaperOrdersAndStops(instrumentRef.current, bar.high, bar.low, bar.close, bar.close);
       if (!isHoveringCrosshairRef.current) setLegendBar(bar);
+      const forming =
+        bar === r.partial && r.cutoff != null ? ` · forming until ${fmtUtc(r.cutoff).slice(11)}` : '';
       setReplayStatus(
-        `${timeframeRef.current.toUpperCase()} · ${fmtUtc(bar.time)} UTC · bar ${clamped + 1} / ${
+        `${timeframeRef.current.toUpperCase()} · ${fmtUtc(bar.time)} UTC${forming} · bar ${clamped + 1} / ${
           r.source.length
         }`
       );
@@ -2094,8 +2152,8 @@ export default function TradingTerminal() {
           timeframe,
           limit: String(fetchLimit),
         });
-        if (isReplaying && r.currentTime != null) {
-          params.set('around', String(r.currentTime));
+        if (isReplaying && r.cutoff != null) {
+          params.set('around', String(r.cutoff));
         }
         const res = await fetch('/api/candles?' + params, { cache: 'no-store' });
         const data = await res.json();
@@ -2116,10 +2174,41 @@ export default function TradingTerminal() {
         setAutoScale(true);
 
         // If Bar Replay is active, seamlessly transition Replay to the new timeframe at the exact replay timestamp!
-        if (isReplaying && r.currentTime != null && candlesRef.current.length > 0) {
-          r.source = candlesRef.current.map(b => ({ ...b }));
-          const targetIdx = indexAtTime(r.source, r.currentTime);
-          r.origin = indexAtTime(r.source, r.originTime ?? r.currentTime);
+        if (isReplaying && r.cutoff != null && candlesRef.current.length > 0) {
+          const cutoff = r.cutoff;
+          const tfSec = TIMEFRAME_SECONDS[timeframe] || 60;
+          const source = candlesRef.current.map(b => ({ ...b }));
+          // The bar of the new timeframe that contains the replay clock
+          let targetIdx = indexAtTime(source, cutoff - 1);
+          let partial: Candle | null = null;
+          const cur = source[targetIdx];
+          if (cur && cur.time + tfSec > cutoff) {
+            // Still forming at the replay clock: rebuild it from 1-minute bars up to the
+            // cutoff only, so a higher timeframe never reveals price action from the future
+            try {
+              const minutes = Math.ceil((cutoff - cur.time) / 60) + 5;
+              const p = new URLSearchParams({
+                instrument,
+                timeframe: 'm1',
+                limit: String(Math.min(5000, minutes)),
+                before: String(cutoff),
+              });
+              const m1Res = await fetch('/api/candles?' + p, { cache: 'no-store' });
+              const m1Data = await m1Res.json();
+              if (gen !== loadGenRef.current) return;
+              const inside = ((m1Data.candles || []) as Candle[]).filter(
+                b => b.time >= cur.time && b.time < cutoff
+              );
+              if (inside.length) partial = mergeBars(cur.time, inside);
+              else targetIdx = Math.max(0, targetIdx - 1); // nothing traded yet in that bar
+            } catch {
+              targetIdx = Math.max(0, targetIdx - 1); // fall back to the last completed bar
+            }
+          }
+          r.source = source;
+          r.partial = partial;
+          r.partialIndex = partial ? targetIdx : -1;
+          r.origin = indexAtTime(source, r.originTime ?? cutoff - 1);
           r.index = -1;
           adjustingRangeRef.current = false;
           viewReadyRef.current = true;
@@ -2916,7 +3005,9 @@ export default function TradingTerminal() {
     r.mode = 'off';
     r.source = null;
     r.index = -1;
-    r.currentTime = null;
+    r.cutoff = null;
+    r.partial = null;
+    r.partialIndex = -1;
     r.originTime = null;
     setReplayMode('off');
     chartRef.current?.timeScale().applyOptions({ rightOffset: 8 });
@@ -2942,7 +3033,9 @@ export default function TradingTerminal() {
     r.mode = 'pick';
     r.source = null;
     r.index = -1;
-    r.currentTime = null;
+    r.cutoff = null;
+    r.partial = null;
+    r.partialIndex = -1;
     r.originTime = null;
     setReplayMode('pick');
     setReplayStatus('Click a bar on the chart to start replay');
@@ -2968,11 +3061,13 @@ export default function TradingTerminal() {
       r.origin = indexAtTime(r.source, targetTime);
       const pickedBar = r.source[r.origin];
       r.originTime = pickedBar.time;
-      r.currentTime = pickedBar.time;
+      r.partial = null;
+      r.partialIndex = -1;
       r.mode = 'pause';
       r.index = -1;
       setReplayMode('pause');
-      showReplayIndex(r.origin, true, false);
+      // Starts the replay clock at the close of the picked bar
+      showReplayIndex(r.origin, true, true);
     };
     chart.subscribeClick(handler);
     return () => chart.unsubscribeClick(handler);

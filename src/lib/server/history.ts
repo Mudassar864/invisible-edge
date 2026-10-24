@@ -13,8 +13,6 @@ import {
 const DAY = 86400;
 // Minimum time between Dukascopy top-ups of one instrument (across all server instances)
 const SYNC_INTERVAL_SEC = 90;
-// How long a chart request waits for a top-up before answering from the database alone
-const SYNC_WAIT_MS = 7000;
 
 function aggregate(bars: Candle[], bucketSec: number): Candle[] {
   const out: Candle[] = [];
@@ -56,24 +54,26 @@ export async function syncRecent(instrument: InstrumentId, maxDays = 2): Promise
   return bars.length;
 }
 
-/** Starts a top-up; waits briefly for it, and lets it finish in the background otherwise. */
-async function topUpIfStale(instrument: InstrumentId, dataEndSec: number | null): Promise<boolean> {
-  const nowSec = Date.now() / 1000;
-  if (dataEndSec != null && nowSec - dataEndSec < 120) return false;
-  const job = syncRecent(instrument).catch(err => {
-    console.error(`[history] top-up failed for ${instrument}:`, (err as Error).message);
-    return null;
-  });
-  const result = await Promise.race([
-    job,
-    new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), SYNC_WAIT_MS)),
-  ]);
-  if (result === 'pending') {
-    // Keep the serverless function alive until the top-up has been saved
-    after(() => job.then(() => undefined));
-    return false;
-  }
-  return typeof result === 'number' && result > 0;
+// Per server instance: when each instrument last started a top-up (saves DB round trips)
+const lastTopUpAttempt = new Map<string, number>();
+
+/**
+ * Saves any newer finished minutes from Dukascopy *after* the response has been sent,
+ * so a slow Dukascopy never delays a chart. Safe to call on every request: it runs at
+ * most once per SYNC_INTERVAL_SEC per instrument (per instance, and via the DB lease
+ * across instances).
+ */
+export function scheduleTopUp(instrument: InstrumentId): void {
+  const now = Date.now();
+  if (now - (lastTopUpAttempt.get(instrument) ?? 0) < SYNC_INTERVAL_SEC * 1000) return;
+  lastTopUpAttempt.set(instrument, now);
+  after(() =>
+    syncRecent(instrument)
+      .then(() => undefined)
+      .catch(err => {
+        console.error(`[history] top-up failed for ${instrument}:`, (err as Error).message);
+      })
+  );
 }
 
 /**
@@ -87,8 +87,7 @@ export async function getCandleWindow(
     before = null,
     around = null,
     limit = 300,
-  }: { before?: number | null; around?: number | null; limit?: number } = {},
-  allowTopUp = true
+  }: { before?: number | null; around?: number | null; limit?: number } = {}
 ): Promise<{
   instrument: InstrumentId;
   timeframe: TimeframeId;
@@ -127,10 +126,9 @@ export async function getCandleWindow(
     }
   }
 
-  if (isLatest && allowTopUp && (await topUpIfStale(instrument, dataEndSec))) {
-    // Fresh minutes were just saved: answer with them included
-    return getCandleWindow(instrument, timeframe, { before, around, limit }, false);
-  }
+  // Answer from the database right away; newer minutes are saved in the background and
+  // reach the chart through the live feed (and its automatic reload after a gap)
+  if (isLatest && dataEndSec != null && nowSec - dataEndSec >= 120) scheduleTopUp(instrument);
 
   let candles = perBar > 1 || kind === 'h1' ? aggregate(source, bucketSec) : source;
   if (before != null) candles = candles.filter(bar => bar.time < before);

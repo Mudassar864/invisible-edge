@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isInstrumentId } from '@/config/instruments';
 import { fetchLiveTicks } from '@/lib/server/dukascopy';
+import { scheduleTopUp } from '@/lib/server/history';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -28,6 +29,9 @@ export async function GET(req: NextRequest) {
   // `gap` tells the client that ticks before `since` were skipped and its candles need a reload
   const gap = Number.isFinite(sinceRaw) && sinceRaw < earliest;
   const since = Number.isFinite(sinceRaw) ? Math.max(sinceRaw, earliest) : now - 30_000;
+
+  // While anyone is watching, keep saving finished minutes to the database (background, throttled)
+  scheduleTopUp(instrument);
 
   try {
     const ticks = await fetchLiveTicks(instrument, since);

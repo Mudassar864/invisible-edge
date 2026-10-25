@@ -584,8 +584,8 @@ export function layoutDrawing(d: DrawingItem, p: Projector, preview = false): La
     case 'text': {
       if (!ok(a)) break;
       const fs = d.fontSize || 14;
+      // No anchor dot: a selected note shows only its frame and moves by dragging the text
       prims.push({ k: 'label', x: a.x, y: a.y, text: d.text || 'Text', anchor: 'left', fg: color, font: `600 ${fs}px ${DRAWING_FONT}`, pad: 2 });
-      pointHandles(1);
       break;
     }
     case 'callout': {

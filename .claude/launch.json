@@ -4,21 +4,42 @@
     {
       "name": "next-dev",
       "runtimeExecutable": "npx",
-      "runtimeArgs": ["next", "dev"],
+      "runtimeArgs": [
+        "next",
+        "dev"
+      ],
       "port": 3000,
       "autoPort": true
     },
     {
+      "name": "next-dev-isolated",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "next",
+        "dev"
+      ],
+      "port": 3000,
+      "url": "http://127.0.0.1:3000"
+    },
+    {
       "name": "next-prod",
       "runtimeExecutable": "npx",
-      "runtimeArgs": ["next", "start"],
+      "runtimeArgs": [
+        "next",
+        "start"
+      ],
       "port": 3000,
       "autoPort": true
     },
     {
       "name": "main-site-prod",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "invisible-skills", "run", "start"],
+      "runtimeArgs": [
+        "--prefix",
+        "invisible-skills",
+        "run",
+        "start"
+      ],
       "port": 3005,
       "autoPort": true
     }

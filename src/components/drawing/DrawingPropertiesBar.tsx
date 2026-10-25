@@ -24,6 +24,8 @@ export interface DrawingStyle {
   width: number;
   dash: 'solid' | 'dashed' | 'dotted';
   fillOpacity: number;
+  /** text size in px (text / callout) */
+  fontSize?: number;
 }
 
 interface DrawingPropertiesBarProps {
@@ -44,7 +46,8 @@ interface DrawingPropertiesBarProps {
   children?: React.ReactNode;
 }
 
-type Pop = 'color' | 'fill' | 'width' | 'style' | 'more' | null;
+type Pop = 'color' | 'fill' | 'width' | 'style' | 'size' | 'more' | null;
+const FONT_SIZES = [10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 40];
 const POS_KEY = 'tv_props_bar_pos';
 
 /** Floating toolbar for the selected drawing, like TradingView's */
@@ -164,6 +167,40 @@ export default function DrawingPropertiesBar({
           </div>
         )}
       </div>
+
+      {def?.text && (
+        <div className="dfb-item">
+          <button
+            type="button"
+            className={`dfb-btn dfb-size ${pop === 'size' ? 'open' : ''}`}
+            title="Text size"
+            disabled={locked}
+            onClick={() => toggle('size')}
+          >
+            {style.fontSize ?? 14}
+            <svg width="8" height="5" viewBox="0 0 8 5" fill="currentColor">
+              <path d="M0 0h8L4 5z" />
+            </svg>
+          </button>
+          {pop === 'size' && (
+            <div className="dfb-pop dfb-list dfb-sizes">
+              {FONT_SIZES.map(sz => (
+                <button
+                  key={sz}
+                  type="button"
+                  className={`dfb-list-item ${style.fontSize === sz ? 'active' : ''}`}
+                  onClick={() => {
+                    onStyleChange({ fontSize: sz });
+                    setPop(null);
+                  }}
+                >
+                  <span>{sz}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {def?.fill && (
         <div className="dfb-item">

@@ -575,6 +575,17 @@ button.tf-btn.active {
   border-radius: 2px;
   box-shadow: 0 0 0 1px rgba(128, 128, 128, 0.35);
 }
+.dfb-size {
+  min-width: 44px;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 12px;
+}
+.dfb-sizes {
+  min-width: 70px;
+  max-height: 260px;
+  overflow-y: auto;
+}
 .dfb-px {
   color: var(--text-muted);
   font-size: 11px;

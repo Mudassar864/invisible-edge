@@ -19,6 +19,7 @@ import {
   finalizePoints,
   hitHandle,
   hitLayout,
+  labelBox,
   layoutDrawing,
   paintLayout,
   toolForShortcut,
@@ -1230,6 +1231,24 @@ export default function TradingTerminal() {
           hotRole: hoverDrawRef.current?.id === d.id ? hoverDrawRef.current.role : null,
           isDark,
         });
+        // A selected note gets a frame around its text, as in TradingView
+        if (selected && !d.preview && TOOL_DEFS[d.type]?.text && editingTextIdRef.current !== d.id) {
+          const lbl = layout.prims.find(p => p.k === 'label');
+          if (lbl && lbl.k === 'label') {
+            const box = labelBox(ctx, lbl);
+            ctx.save();
+            ctx.setLineDash([]);
+            ctx.strokeStyle = '#2962ff';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(
+              Math.round(box.x - 4) + 0.5,
+              Math.round(box.y - 3) + 0.5,
+              Math.round(box.w + 8),
+              Math.round(box.h + 6)
+            );
+            ctx.restore();
+          }
+        }
         ctx.restore();
         return;
       }
@@ -3703,10 +3722,19 @@ export default function TradingTerminal() {
               // A drawing tool is armed: the selected drawing's anchors stay editable
               let armedSel: DrawingItem | undefined;
               if (!isCursorMode) {
-                armedSel = !draftRef.current
+                const sel = !draftRef.current
                   ? drawingsRef.current.find(d => d.id === selectedIdRef.current)
                   : undefined;
-                if (!armedSel || !(hitDrawingHandle(armedSel, x, y) || hitRRHandle(armedSel, x, y))) return;
+                if (sel && (hitDrawingHandle(sel, x, y) || hitRRHandle(sel, x, y))) armedSel = sel;
+                else if (!draftRef.current && TOOL_DEFS[activeToolRef.current]?.text) {
+                  // Text tool armed: clicking an existing note selects it instead of adding another
+                  const note = hitTest(x, y);
+                  if (note && TOOL_DEFS[note.type]?.text) {
+                    armedSel = note;
+                    lastTextEditEndRef.current = Date.now();
+                  }
+                }
+                if (!armedSel) return;
               }
 
               // Click a trade line to select it (shows TP / SL buttons to drag out);
@@ -3836,6 +3864,10 @@ export default function TradingTerminal() {
                   width: currentBarWidth,
                   dash: currentBarDash,
                   fillOpacity: currentBarOpacity,
+                  fontSize:
+                    selectedDrawing?.fontSize ||
+                    toolStyle.fontSize ||
+                    ((selectedDrawing?.type ?? activeTool) === 'callout' ? 13 : 14),
                 }}
                 onStyleChange={updateDrawingStyle}
                 onEditText={() => editDrawingText(selectedDrawing)}

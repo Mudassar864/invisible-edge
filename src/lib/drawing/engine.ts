@@ -173,7 +173,17 @@ const rgba = (hex: string, a: number) => {
 export function paintLayout(
   ctx: CanvasRenderingContext2D,
   layout: Layout,
-  style: { color: string; width: number; dash?: 'solid' | 'dashed' | 'dotted'; preview?: boolean; selected?: boolean; isDark: boolean }
+  style: {
+    color: string;
+    width: number;
+    dash?: 'solid' | 'dashed' | 'dotted';
+    preview?: boolean;
+    /** show the edit anchors (selected, hovered or being drawn) */
+    selected?: boolean;
+    /** anchor under the pointer: drawn larger and filled */
+    hotRole?: HandleRole | null;
+    isDark: boolean;
+  }
 ) {
   const baseDash = style.preview ? [5, 4] : style.dash === 'dashed' ? [7, 5] : style.dash === 'dotted' ? [2, 4] : [];
   for (const pr of layout.prims) {
@@ -266,17 +276,27 @@ export function paintLayout(
     }
     ctx.restore();
   }
-  if (style.selected) {
-    for (const h of layout.handles) {
-      ctx.save();
-      ctx.fillStyle = style.isDark ? '#131722' : '#ffffff';
-      ctx.strokeStyle = style.color;
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(h.x, h.y, 5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
-    }
+  if (style.selected) paintHandles(ctx, layout.handles, style.isDark, style.hotRole);
+}
+
+/** TradingView anchors: hollow blue rings; the one under the pointer grows and fills */
+export function paintHandles(
+  ctx: CanvasRenderingContext2D,
+  handles: { x: number; y: number; role: HandleRole }[],
+  isDark: boolean,
+  hotRole?: HandleRole | null
+) {
+  for (const h of handles) {
+    const hot = hotRole != null && h.role === hotRole;
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.fillStyle = hot ? '#2962ff' : isDark ? '#131722' : '#ffffff';
+    ctx.strokeStyle = hot ? (isDark ? '#ffffff' : '#2962ff') : '#2962ff';
+    ctx.lineWidth = hot ? 2 : 1.5;
+    ctx.beginPath();
+    ctx.arc(h.x, h.y, hot ? 6.5 : 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
 }

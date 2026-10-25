@@ -584,6 +584,7 @@ export function layoutDrawing(d: DrawingItem, p: Projector, preview = false): La
       if (!ok(a)) break;
       const fs = d.fontSize || 14;
       prims.push({ k: 'label', x: a.x, y: a.y, text: d.text || 'Text', anchor: 'left', fg: color, font: `600 ${fs}px ${UI_FONT}`, pad: 2 });
+      pointHandles(1);
       break;
     }
     case 'callout': {

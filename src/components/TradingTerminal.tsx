@@ -209,6 +209,19 @@ function sanitizePaper(raw: unknown): PaperAccountState | null {
   };
 }
 
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** Time-axis label like TradingView's: "Fri 23 Oct '26  19:44" */
+function fmtAxisTime(sec: number): string {
+  const d = new Date(sec * 1000);
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${WEEKDAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} '${String(d.getUTCFullYear()).slice(2)}  ${hh}:${mm}`;
+}
+
+/** Style a tool remembers from its last use */
+type ToolStyle = Partial<DrawingStyle> & { fontSize?: number };
+
 function fmtUtc(sec: number): string {
   return new Date(sec * 1000).toISOString().replace('T', ' ').slice(0, 16);
 }
@@ -275,7 +288,8 @@ export default function TradingTerminal() {
   const [favoritesVisible, setFavoritesVisible] = useState(true);
   /** drawing whose settings dialog is open */
   const [settingsId, setSettingsId] = useState<string | null>(null);
-  const [stayInDrawingMode, setStayInDrawingMode] = useState(false);
+  const [stayInDrawingMode, setStayInDrawingMode] = useState(true);
+  const [, setToolStylesTick] = useState(0);
   const [drawingsLocked, setDrawingsLocked] = useState(false);
   const [drawingsHidden, setDrawingsHidden] = useState(false);
   const [autoScale, setAutoScale] = useState(true);
@@ -404,6 +418,10 @@ export default function TradingTerminal() {
   const undoStackRef = useRef<string[]>([]);
   const draftRef = useRef<DrawingItem | null>(null);
   const hoverRef = useRef<DrawingPoint | null>(null);
+  /** drawing under the pointer and the anchor under it (anchors show on hover, like TradingView) */
+  const hoverDrawRef = useRef<{ id: string; role: HandleRole | null } | null>(null);
+  /** each tool remembers the style it was last given */
+  const toolStylesRef = useRef<Record<string, ToolStyle>>({});
 
   const paperTagRectsRef = useRef<Array<TradeHit & { x: number; y: number; w: number; h: number }>>(
     []
@@ -427,6 +445,8 @@ export default function TradingTerminal() {
     points?: DrawingPoint[];
     /** all drawings before the drag, pushed to undo only if something actually moved */
     before?: string;
+    /** Ctrl+drag: the dragged drawing is a fresh copy */
+    clone?: boolean;
     paperLine?: TradeHit & { pressY: number; moved: boolean };
   } | null>(null);
 
@@ -476,7 +496,13 @@ export default function TradingTerminal() {
     } catch {
       // ignore malformed favourites
     }
-    setStayInDrawingMode(storage.get('tv_stay_drawing') === 'true');
+    setStayInDrawingMode(storage.get('tv_stay_drawing_v2') !== 'false');
+    try {
+      const styles = JSON.parse(storage.get('tv_tool_styles') || '{}');
+      if (styles && typeof styles === 'object') toolStylesRef.current = styles;
+    } catch {
+      // ignore malformed styles
+    }
     setDrawingsLocked(storage.get('tv_drawings_locked') === 'true');
     setDrawingsHidden(storage.get('tv_drawings_hidden') === 'true');
 
@@ -1177,7 +1203,7 @@ export default function TradingTerminal() {
     const proj = getProjector();
     if (!proj) return;
     layoutsRef.current = new Map();
-    const renderOne = (d: DrawingItem, selected: boolean) => {
+    const renderOne = (d: DrawingItem, selected: boolean, hovered = false) => {
       ctx.save();
       ctx.beginPath();
       ctx.rect(0, 0, pane.w, pane.h);
@@ -1189,10 +1215,11 @@ export default function TradingTerminal() {
         if (!d.preview) layoutsRef.current.set(d.id, layout);
         paintLayout(ctx, layout, {
           color: d.color || (d.type === 'highlighter' ? '#f2b94b' : '#2962ff'),
-          width: (d.width || 1.8) + (selected && !d.preview ? 0.4 : 0),
+          width: d.width || 1.8,
           dash: d.dash,
           preview: d.preview,
-          selected: selected && !d.preview,
+          selected: !!d.preview || selected || hovered,
+          hotRole: hoverDrawRef.current?.id === d.id ? hoverDrawRef.current.role : null,
           isDark,
         });
         ctx.restore();
@@ -1284,7 +1311,7 @@ export default function TradingTerminal() {
           ctx.textBaseline = 'alphabetic';
         }
       }
-      if (selected) {
+      if (selected || hovered) {
         ctx.setLineDash([]);
         {
           const rr = getRRGeometry(d);
@@ -1305,7 +1332,7 @@ export default function TradingTerminal() {
 
     if (!drawingsHiddenRef.current) {
       for (const d of drawingsRef.current) {
-        renderOne(d, d.id === selectedIdRef.current);
+        renderOne(d, d.id === selectedIdRef.current, hoverDrawRef.current?.id === d.id);
       }
       if (draftRef.current) {
         const draft = draftRef.current;
@@ -1317,6 +1344,61 @@ export default function TradingTerminal() {
           },
           true
         );
+      }
+
+      // Edit mode, as in TradingView: the points of the selected (or new) drawing are
+      // marked on the price and time axes, with the range between them shaded
+      const focus = draftRef.current ?? drawingsRef.current.find(d => d.id === selectedIdRef.current);
+      if (focus && TOOL_DEFS[focus.type]?.create !== 'free') {
+        const axisW = w - pane.w;
+        const axisH = h - pane.h;
+        const ys =
+          focus.type === 'vline'
+            ? []
+            : focus.points
+                .map(p => ({ y: yForPrice(p.price), price: p.price }))
+                .filter((v): v is { y: number; price: number } => v.y != null);
+        const xs =
+          focus.type === 'hline'
+            ? []
+            : focus.points
+                .map(p => ({ x: xForTime(p.time), time: p.time }))
+                .filter((v): v is { x: number; time: number } => v.x != null);
+        ctx.save();
+        ctx.font = '11px -apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, sans-serif';
+        ctx.textBaseline = 'middle';
+        if (ys.length && axisW > 0) {
+          const top = Math.max(0, Math.min(...ys.map(v => v.y)));
+          const bottom = Math.min(pane.h, Math.max(...ys.map(v => v.y)));
+          ctx.fillStyle = 'rgba(41, 98, 255, 0.2)';
+          if (bottom > top) ctx.fillRect(pane.w, top, axisW, bottom - top);
+          for (const v of ys) {
+            if (v.y < 0 || v.y > pane.h) continue;
+            ctx.fillStyle = '#2962ff';
+            ctx.fillRect(pane.w, v.y - 9, axisW, 18);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(formatPrice(v.price), pane.w + 6, v.y + 0.5);
+          }
+        }
+        if (xs.length && axisH > 0) {
+          const left = Math.max(0, Math.min(...xs.map(v => v.x)));
+          const right = Math.min(pane.w, Math.max(...xs.map(v => v.x)));
+          ctx.fillStyle = 'rgba(41, 98, 255, 0.2)';
+          if (right > left) ctx.fillRect(left, pane.h, right - left, axisH);
+          const seen = new Set<number>();
+          for (const v of xs) {
+            if (v.x < 0 || v.x > pane.w || seen.has(v.time)) continue;
+            seen.add(v.time);
+            const text = fmtAxisTime(v.time);
+            const tw = ctx.measureText(text).width + 12;
+            const lx = Math.min(Math.max(v.x - tw / 2, 0), pane.w - tw);
+            ctx.fillStyle = '#2962ff';
+            ctx.fillRect(lx, pane.h, tw, axisH);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText(text, lx + 6, pane.h + axisH / 2 + 0.5);
+          }
+        }
+        ctx.restore();
       }
     }
 
@@ -2145,6 +2227,26 @@ export default function TradingTerminal() {
     redoStackRef.current = [];
   }, []);
 
+  /** Style a new drawing of this tool starts with: what the tool was last set to, else the defaults */
+  const styleFor = useCallback((tool: string) => {
+    const st = toolStylesRef.current[tool] || {};
+    return {
+      color: st.color || TOOL_DEFS[tool]?.defaultColor || defaultColorRef.current,
+      width: st.width ?? defaultWidthRef.current,
+      dash: st.dash ?? defaultDashRef.current,
+      fillOpacity: st.fillOpacity ?? defaultFillOpacityRef.current,
+      fontSize: st.fontSize,
+    };
+  }, []);
+
+  const rememberToolStyle = useCallback((tool: string, patch: ToolStyle) => {
+    const clean = Object.fromEntries(Object.entries(patch).filter(([, v]) => v != null && v !== ''));
+    if (!Object.keys(clean).length || TOOL_DEFS[tool]?.group === 'cursors') return;
+    toolStylesRef.current = { ...toolStylesRef.current, [tool]: { ...toolStylesRef.current[tool], ...clean } };
+    storage.set('tv_tool_styles', JSON.stringify(toolStylesRef.current));
+    setToolStylesTick(t => t + 1);
+  }, []);
+
   const saveDrawings = useCallback(() => {
     storage.set(
       'chart-drawings:' + instrumentRef.current,
@@ -2160,6 +2262,10 @@ export default function TradingTerminal() {
       setActiveTool(tool);
       activeToolRef.current = tool;
       draftRef.current = null;
+      if (TOOL_DEFS[tool] && TOOL_DEFS[tool].group !== 'cursors' && selectedIdRef.current) {
+        setSelectedId(null);
+        selectedIdRef.current = null;
+      }
       chartRef.current?.applyOptions({
         crosshair: {
           mode: tool === 'arrowCursor' ? CrosshairMode.Hidden : CrosshairMode.Normal,
@@ -2175,6 +2281,7 @@ export default function TradingTerminal() {
       snapshot();
       const pts = partial.points.map(p => ({ time: p.time, price: p.price }));
       const inst = instrumentRef.current;
+      const style = styleFor(partial.type);
 
       if (CHANNEL_TOOLS.has(partial.type) && pts.length >= 3) {
         pts.splice(0, pts.length, ...finalizePoints(partial.type, pts));
@@ -2193,11 +2300,11 @@ export default function TradingTerminal() {
         type: partial.type,
         points: pts,
         text: partial.text || '',
-        color: partial.color || TOOL_DEFS[partial.type]?.defaultColor || defaultColorRef.current,
-        width: partial.width || defaultWidthRef.current,
-        dash: partial.dash || defaultDashRef.current,
-        fillOpacity: partial.fillOpacity ?? defaultFillOpacityRef.current,
-        ...(partial.fontSize ? { fontSize: partial.fontSize } : {}),
+        color: partial.color || style.color,
+        width: partial.width || style.width,
+        dash: partial.dash || style.dash,
+        fillOpacity: partial.fillOpacity ?? style.fillOpacity,
+        ...(partial.fontSize || style.fontSize ? { fontSize: partial.fontSize || style.fontSize } : {}),
         locked: false,
       };
       drawingsRef.current.push(d);
@@ -2208,7 +2315,7 @@ export default function TradingTerminal() {
         selectTool('cursor');
       }
     },
-    [saveDrawings, selectTool, snapshot]
+    [saveDrawings, selectTool, snapshot, styleFor]
   );
 
   const deleteDrawingById = useCallback(
@@ -2376,25 +2483,11 @@ export default function TradingTerminal() {
   /** Colour / width / style / fill from the properties bar: the selection and the defaults */
   const updateDrawingStyle = useCallback(
     (patch: Partial<DrawingStyle>) => {
-      if (patch.color) {
-        setDefaultColor(patch.color);
-        defaultColorRef.current = patch.color;
-      }
-      if (patch.width) {
-        setDefaultWidth(patch.width);
-        defaultWidthRef.current = patch.width;
-      }
-      if (patch.dash) {
-        setDefaultDash(patch.dash);
-        defaultDashRef.current = patch.dash;
-      }
-      if (patch.fillOpacity != null) {
-        setDefaultFillOpacity(patch.fillOpacity);
-        defaultFillOpacityRef.current = patch.fillOpacity;
-      }
       const sel = drawingsRef.current.find(d => d.id === selectedIdRef.current);
+      if (sel?.locked) return;
+      // The tool keeps this style, so its next drawing looks the same (TradingView)
+      rememberToolStyle(sel ? sel.type : activeToolRef.current, patch);
       if (sel) {
-        if (sel.locked) return;
         // One undo step per burst of edits (e.g. dragging the opacity slider)
         const last = lastStyleEditRef.current;
         if (!last || last.id !== sel.id || Date.now() - last.at > 1000) snapshot();
@@ -2406,7 +2499,7 @@ export default function TradingTerminal() {
         drawAll();
       }
     },
-    [drawAll, saveDrawings, snapshot]
+    [drawAll, rememberToolStyle, saveDrawings, snapshot]
   );
 
   const reorderDrawing = useCallback(
@@ -2445,9 +2538,16 @@ export default function TradingTerminal() {
         return { time: t ?? p.time, price: p.price };
       });
       Object.assign(d, patch, points ? { points: finalizePoints(d.type, points) } : {});
+      rememberToolStyle(d.type, {
+        color: patch.color || undefined,
+        width: patch.width,
+        dash: patch.dash,
+        fillOpacity: patch.fillOpacity,
+        fontSize: patch.fontSize,
+      });
       saveDrawings();
     },
-    [logicalForTime, saveDrawings, snapshot, timeForLogical]
+    [logicalForTime, rememberToolStyle, saveDrawings, snapshot, timeForLogical]
   );
 
   // Event point conversion & hit testing
@@ -2595,7 +2695,7 @@ export default function TradingTerminal() {
         drawAll();
       }
       if (!dragRef.current) return;
-      const pt = eventPoint(e, magnetOnRef.current);
+      const pt = eventPoint(e, dragRef.current.clone ? false : magnetOnRef.current);
       if (!pt) return;
 
       if (dragRef.current.paperLine) {
@@ -2740,7 +2840,14 @@ export default function TradingTerminal() {
       const drag = dragRef.current;
       dragRef.current = null;
       const moved = drawingsRef.current.find(d => d.id === drag.id);
-      if (drag.before && moved && JSON.stringify(moved.points) !== JSON.stringify(drag.points)) {
+      const changed = !!moved && JSON.stringify(moved.points) !== JSON.stringify(drag.points);
+      if (drag.clone && !changed) {
+        // Ctrl+click without dragging makes no copy
+        drawingsRef.current = drawingsRef.current.filter(d => d.id !== drag.id);
+        setSelectedId(null);
+        selectedIdRef.current = null;
+      }
+      if (drag.before && changed) {
         undoStackRef.current.push(drag.before);
         if (undoStackRef.current.length > 50) undoStackRef.current.shift();
         redoStackRef.current = [];
@@ -3216,10 +3323,11 @@ export default function TradingTerminal() {
 
   const isCursorMode = ['cursor', 'dot', 'arrowCursor', 'eraser'].includes(activeTool);
   const showFloatingBar = !!selectedDrawing || !isCursorMode;
-  const currentBarColor = selectedDrawing?.color || defaultColor;
-  const currentBarWidth = selectedDrawing?.width || defaultWidth;
-  const currentBarDash = selectedDrawing?.dash || defaultDash;
-  const currentBarOpacity = selectedDrawing?.fillOpacity ?? defaultFillOpacity;
+  const toolStyle = styleFor(selectedDrawing?.type ?? activeTool);
+  const currentBarColor = selectedDrawing?.color || toolStyle.color;
+  const currentBarWidth = selectedDrawing?.width || toolStyle.width;
+  const currentBarDash = selectedDrawing?.dash || toolStyle.dash;
+  const currentBarOpacity = selectedDrawing?.fillOpacity ?? toolStyle.fillOpacity;
 
   let hintText = '';
   if (replayMode === 'pick') hintText = 'Click a bar to start replay. Esc cancels.';
@@ -3256,6 +3364,14 @@ export default function TradingTerminal() {
     else if (mode === 'free') hintText = 'Click and drag to draw freehand.';
   }
 
+  /** Repaints only when the hovered drawing / anchor changes */
+  const setDrawingHover = (next: { id: string; role: HandleRole | null } | null) => {
+    const cur = hoverDrawRef.current;
+    if (cur?.id === next?.id && cur?.role === next?.role) return;
+    hoverDrawRef.current = next;
+    drawAll();
+  };
+
   const contextMenuDrawing = contextMenu?.drawingId
     ? drawingsRef.current.find(d => d.id === contextMenu.drawingId)
     : undefined;
@@ -3266,15 +3382,10 @@ export default function TradingTerminal() {
     eventPoint,
     projector: getProjector,
     draftRef,
-    newDraft: (tool, points) => ({
-      id: 'draft',
-      type: tool,
-      color: TOOL_DEFS[tool]?.defaultColor || defaultColorRef.current,
-      width: defaultWidthRef.current,
-      dash: defaultDashRef.current,
-      fillOpacity: defaultFillOpacityRef.current,
-      points,
-    }),
+    newDraft: (tool, points) => {
+      const { fontSize, ...style } = styleFor(tool);
+      return { id: 'draft', type: tool, ...style, ...(fontSize ? { fontSize } : {}), points };
+    },
     commit: commitDrawing,
     placePosition: (tool, pt) => commitDrawing({ type: tool, points: createDefaultRRPoints(tool, pt) }),
     finishMulti: finishMultiDraft,
@@ -3398,7 +3509,7 @@ export default function TradingTerminal() {
           }}
           onToggleStayInDrawing={() => {
             setStayInDrawingMode(s => {
-              storage.set('tv_stay_drawing', String(!s));
+              storage.set('tv_stay_drawing_v2', String(!s));
               return !s;
             });
           }}
@@ -3462,8 +3573,25 @@ export default function TradingTerminal() {
                 }
               }
             }}
+            onPointerLeave={() => setDrawingHover(null)}
             onPointerMoveCapture={e => {
-              if (!isCursorMode || dragRef.current || isChartPointerDownRef.current) return;
+              if (dragRef.current || isChartPointerDownRef.current) return;
+              const container = chartContainerRef.current;
+              if (!container) return;
+              const rect = container.getBoundingClientRect();
+              const x = e.clientX - rect.left;
+              const y = e.clientY - rect.top;
+
+              if (!isCursorMode) {
+                // While drawing, only the selected drawing's anchors react
+                const sel = !draftRef.current
+                  ? drawingsRef.current.find(d => d.id === selectedIdRef.current)
+                  : undefined;
+                const h = sel && !sel.locked ? hitDrawingHandle(sel, x, y) : null;
+                setDrawingHover(sel && h ? { id: sel.id, role: h.role } : null);
+                return;
+              }
+
               const target = e.target as HTMLElement;
               if (
                 target.closest(
@@ -3471,13 +3599,9 @@ export default function TradingTerminal() {
                 )
               ) {
                 if (hoverCursor) setHoverCursor('');
+                setDrawingHover(null);
                 return;
               }
-              const container = chartContainerRef.current;
-              if (!container) return;
-              const rect = container.getBoundingClientRect();
-              const x = e.clientX - rect.left;
-              const y = e.clientY - rect.top;
 
               const lineHover = hitPaperLine(x, y);
               if (lineHover) {
@@ -3487,15 +3611,18 @@ export default function TradingTerminal() {
                     ? 'ns-resize'
                     : 'pointer'
                 );
+                setDrawingHover(null);
                 return;
               }
 
               const hit = hitTest(x, y);
               if (!hit) {
                 if (hoverCursor) setHoverCursor('');
+                setDrawingHover(null);
                 return;
               }
               const handle = hitDrawingHandle(hit, x, y);
+              setDrawingHover({ id: hit.id, role: handle?.role ?? null });
               if (handle) {
                 setHoverCursor(handle.cursor);
                 return;
@@ -3505,7 +3632,9 @@ export default function TradingTerminal() {
                 setHoverCursor(rrH.cursor);
                 return;
               }
-              setHoverCursor(activeToolRef.current === 'eraser' ? 'pointer' : 'move');
+              setHoverCursor(
+                activeToolRef.current === 'eraser' ? 'pointer' : e.ctrlKey || e.metaKey ? 'copy' : 'move'
+              );
             }}
             onPointerDownCapture={e => {
               const target = e.target as HTMLElement;
@@ -3518,16 +3647,25 @@ export default function TradingTerminal() {
               }
 
               setContextMenu(null);
-              if (!isCursorMode || e.button !== 0 || replayMode === 'pick') return;
+              if (e.button !== 0 || replayMode === 'pick') return;
               const container = chartContainerRef.current;
               if (!container) return;
               const rect = container.getBoundingClientRect();
               const x = e.clientX - rect.left;
               const y = e.clientY - rect.top;
 
+              // A drawing tool is armed: the selected drawing's anchors stay editable
+              let armedSel: DrawingItem | undefined;
+              if (!isCursorMode) {
+                armedSel = !draftRef.current
+                  ? drawingsRef.current.find(d => d.id === selectedIdRef.current)
+                  : undefined;
+                if (!armedSel || !(hitDrawingHandle(armedSel, x, y) || hitRRHandle(armedSel, x, y))) return;
+              }
+
               // Click a trade line to select it (shows TP / SL buttons to drag out);
               // drag TP / SL / order lines to move them
-              const lineHit = hitPaperLine(x, y);
+              const lineHit = armedSel ? null : hitPaperLine(x, y);
               if (lineHit) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -3544,7 +3682,7 @@ export default function TradingTerminal() {
               }
 
               // 2. Check if clicking a drawing or its resize handles
-              const hit = hitTest(x, y);
+              let hit = armedSel ?? hitTest(x, y);
               if (!hit && e.shiftKey && activeToolRef.current === 'cursor') {
                 // Shift+click: quick measure, like TradingView
                 const pt = eventPoint(e);
@@ -3555,8 +3693,8 @@ export default function TradingTerminal() {
                   draftRef.current = {
                     id: 'draft',
                     type: 'measure',
-                    color: defaultColorRef.current,
-                    width: defaultWidthRef.current,
+                    color: styleFor('measure').color,
+                    width: styleFor('measure').width,
                     points: [pt, { ...pt }],
                   };
                   drawAll();
@@ -3601,6 +3739,21 @@ export default function TradingTerminal() {
               const pt = eventPoint(e, false);
               if (!pt) return;
 
+              // Ctrl / Cmd + drag the body: drag out a copy, the original stays (TradingView)
+              let clone = false;
+              if ((e.ctrlKey || e.metaKey) && !hitDrawingHandle(hit, x, y) && !hitRRHandle(hit, x, y)) {
+                const copy: DrawingItem = {
+                  ...JSON.parse(JSON.stringify(hit)),
+                  id: Math.random().toString(36).slice(2, 9),
+                  locked: false,
+                };
+                drawingsRef.current.push(copy);
+                setSelectedId(copy.id);
+                selectedIdRef.current = copy.id;
+                hit = copy;
+                clone = true;
+              }
+
               const rrH = hitRRHandle(hit, x, y);
               if (rrH) {
                 dragRef.current = {
@@ -3622,6 +3775,7 @@ export default function TradingTerminal() {
                 anchor: pt,
                 points: hit.points.map(p => ({ ...p })),
                 before,
+                clone,
               };
               drawAll();
             }}

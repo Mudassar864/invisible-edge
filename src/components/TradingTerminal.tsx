@@ -290,7 +290,7 @@ export default function TradingTerminal() {
   const [favoritesVisible, setFavoritesVisible] = useState(true);
   /** drawing whose settings dialog is open */
   const [settingsId, setSettingsId] = useState<string | null>(null);
-  const [stayInDrawingMode, setStayInDrawingMode] = useState(true);
+  const [stayInDrawingMode, setStayInDrawingMode] = useState(false);
   const [, setToolStylesTick] = useState(0);
   const [drawingsLocked, setDrawingsLocked] = useState(false);
   const [drawingsHidden, setDrawingsHidden] = useState(false);
@@ -501,7 +501,8 @@ export default function TradingTerminal() {
     } catch {
       // ignore malformed favourites
     }
-    setStayInDrawingMode(storage.get('tv_stay_drawing_v2') !== 'false');
+    // After drawing, the tool goes back to the Cross cursor unless 'Stay in drawing mode' is on
+    setStayInDrawingMode(storage.get('tv_stay_drawing_v3') === 'true');
     try {
       const styles = JSON.parse(storage.get('tv_tool_styles') || '{}');
       if (styles && typeof styles === 'object') toolStylesRef.current = styles;
@@ -3574,7 +3575,7 @@ export default function TradingTerminal() {
           }}
           onToggleStayInDrawing={() => {
             setStayInDrawingMode(s => {
-              storage.set('tv_stay_drawing_v2', String(!s));
+              storage.set('tv_stay_drawing_v3', String(!s));
               return !s;
             });
           }}

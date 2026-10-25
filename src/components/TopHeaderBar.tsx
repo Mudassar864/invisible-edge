@@ -7,7 +7,6 @@ import { InstrumentId, TimeframeId } from '@/types/trading';
 interface TopHeaderBarProps {
   instrument: InstrumentId;
   timeframe: TimeframeId;
-  volumeRemoved: boolean;
   replayActive: boolean;
   liveOnline: boolean;
   bidText: string;
@@ -19,7 +18,6 @@ interface TopHeaderBarProps {
   onToggleTheme?: () => void;
   onSelectInstrument: (inst: InstrumentId) => void;
   onSelectTimeframe: (tf: TimeframeId) => void;
-  onToggleVolumeIndicator: () => void;
   onToggleReplay: () => void;
   onOpenOrderTicket: () => void;
   onUndo: () => void;
@@ -30,7 +28,6 @@ interface TopHeaderBarProps {
 export default function TopHeaderBar({
   instrument,
   timeframe,
-  volumeRemoved,
   replayActive,
   liveOnline,
   bidText,
@@ -42,7 +39,6 @@ export default function TopHeaderBar({
   onToggleTheme,
   onSelectInstrument,
   onSelectTimeframe,
-  onToggleVolumeIndicator,
   onToggleReplay,
   onOpenOrderTicket,
   onUndo,
@@ -110,18 +106,6 @@ export default function TopHeaderBar({
       </div>
 
       <div className="group group-actions">
-        <button
-          type="button"
-          className={`hdr-btn ${!volumeRemoved ? 'active' : ''}`}
-          onClick={onToggleVolumeIndicator}
-          title="Add or Remove Volume Indicator"
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-            <path d="M4 19V9M10 19V5M16 19v-7M22 19v-4" />
-          </svg>
-          <span className="btn-text">Vol</span>
-        </button>
-
         <button
           type="button"
           className={`hdr-btn ${replayActive ? 'active' : ''}`}

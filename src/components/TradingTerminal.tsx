@@ -237,14 +237,6 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-function volPoint(bar: Candle) {
-  return {
-    time: bar.time as Time,
-    value: bar.volume,
-    color: bar.close >= bar.open ? 'rgba(8, 153, 129, 0.45)' : 'rgba(242, 54, 69, 0.45)',
-  };
-}
-
 function indexAtTime(list: Candle[], time: number): number {
   if (!list.length) return 0;
   let lo = 0;
@@ -279,8 +271,6 @@ export default function TradingTerminal() {
   const themeRef = useRef<'dark' | 'light'>('dark');
   themeRef.current = theme;
 
-  const [volumeVisible, setVolumeVisible] = useState(true);
-  const [volumeRemoved, setVolumeRemoved] = useState(false);
   const [magnetOn, setMagnetOn] = useState(false);
   // Weak magnet snaps only near a candle's O/H/L/C; strong magnet always snaps (TradingView)
   const [magnetStrong, setMagnetStrong] = useState(false);
@@ -368,7 +358,6 @@ export default function TradingTerminal() {
   const drawCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
-  const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
 
   const candlesRef = useRef<Candle[]>([]);
   const hasMoreRef = useRef(true);
@@ -490,8 +479,6 @@ export default function TradingTerminal() {
       setTimeframe(savedTf);
       timeframeRef.current = savedTf;
     }
-    setVolumeVisible(storage.get('tv_volume_visible') !== 'false');
-    setVolumeRemoved(storage.get('tv_volume_removed') === 'true');
     setMagnetOn(storage.get('tv_magnet_on') === 'true');
     setMagnetStrong(storage.get('tv_magnet_strong') === 'true');
     setFavoritesVisible(storage.get('tv_fav_bar_visible') !== 'false');
@@ -1673,15 +1660,11 @@ export default function TradingTerminal() {
       wickDownColor: '#f23645',
     });
 
-    const volumeSeries = chart.addHistogramSeries({
-      priceFormat: { type: 'volume' },
-      priceScaleId: '',
-    });
-    volumeSeries.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+    // Candles use the full height (no volume pane)
+    chart.priceScale('right').applyOptions({ scaleMargins: { top: 0.08, bottom: 0.06 } });
 
     chartRef.current = chart;
     candleSeriesRef.current = candleSeries;
-    volumeSeriesRef.current = volumeSeries;
 
     chart.subscribeCrosshairMove(param => {
       drawAll();
@@ -1697,10 +1680,7 @@ export default function TradingTerminal() {
       }
       isHoveringCrosshairRef.current = true;
       const c = param.seriesData.get(candleSeries) as Candle | undefined;
-      const v = param.seriesData.get(volumeSeries) as { value?: number } | undefined;
-      if (c) {
-        setLegendBar({ ...c, volume: v?.value ?? c.volume ?? 0 });
-      }
+      if (c) setLegendBar(c);
     });
 
     const ro = new ResizeObserver(() => {
@@ -1725,18 +1705,6 @@ export default function TradingTerminal() {
       chart.remove();
     };
   }, [mounted, drawAll, syncTradeMarkers]);
-
-  // Sync volume indicator visibility
-  useEffect(() => {
-    if (!mounted || !volumeSeriesRef.current || !chartRef.current) return;
-    const effective = !volumeRemoved && volumeVisible;
-    volumeSeriesRef.current.applyOptions({ visible: effective });
-    chartRef.current.priceScale('right').applyOptions({
-      scaleMargins: { top: 0.08, bottom: effective ? 0.22 : 0.06 },
-    });
-    storage.set('tv_volume_visible', String(volumeVisible));
-    storage.set('tv_volume_removed', String(volumeRemoved));
-  }, [mounted, volumeVisible, volumeRemoved]);
 
   const updateViewLabel = useCallback(() => {
     const r = replayRef.current;
@@ -1767,10 +1735,8 @@ export default function TradingTerminal() {
   const applySeries = useCallback(
     (data: Candle[]) => {
       const cs = candleSeriesRef.current;
-      const vs = volumeSeriesRef.current;
-      if (!cs || !vs) return;
+      if (!cs) return;
       cs.setData(data.map(b => ({ ...b, time: b.time as Time })));
-      vs.setData(data.map(volPoint));
       latestBarRef.current = data[data.length - 1] || null;
       if (!isHoveringCrosshairRef.current) {
         setLegendBar(latestBarRef.current);
@@ -1815,15 +1781,12 @@ export default function TradingTerminal() {
           // The in-progress candle we were showing has now finished: draw its final values
           const done = r.source[prevIndex];
           candleSeriesRef.current?.update({ ...done, time: done.time as Time });
-          volumeSeriesRef.current?.update(volPoint(done));
         }
         candleSeriesRef.current?.update({ ...bar, time: bar.time as Time });
-        volumeSeriesRef.current?.update(volPoint(bar));
       } else {
         const slice = r.source.slice(0, clamped).concat(bar);
         adjustingRangeRef.current = true;
         candleSeriesRef.current?.setData(slice.map(b => ({ ...b, time: b.time as Time })));
-        volumeSeriesRef.current?.setData(slice.map(volPoint));
         if (chart) {
           const span =
             prevLogical && prevLogical.to > prevLogical.from
@@ -1919,14 +1882,12 @@ export default function TradingTerminal() {
 
       const chart = chartRef.current;
       const cs = candleSeriesRef.current;
-      const vs = volumeSeriesRef.current;
       const currentRange = chart?.timeScale().getVisibleLogicalRange();
 
       candlesRef.current = fresh.concat(candlesRef.current);
       adjustingRangeRef.current = true;
-      if (cs && vs) {
+      if (cs) {
         cs.setData(candlesRef.current.map(b => ({ ...b, time: b.time as Time })));
-        vs.setData(candlesRef.current.map(volPoint));
       }
       if (currentRange && chart) {
         chart.timeScale().setVisibleLogicalRange({
@@ -2179,7 +2140,6 @@ export default function TradingTerminal() {
               if (live) {
                 if (candle) {
                   candleSeriesRef.current?.update({ ...candle, time: candle.time as Time });
-                  volumeSeriesRef.current?.update(volPoint(candle));
                   latestBarRef.current = candle;
                   if (!isHoveringCrosshairRef.current) setLegendBar(candle);
                 }
@@ -3469,7 +3429,6 @@ export default function TradingTerminal() {
       <TopHeaderBar
         instrument={instrument}
         timeframe={timeframe}
-        volumeRemoved={volumeRemoved}
         replayActive={replayMode !== 'off'}
         liveOnline={liveOnline}
         bidText={bidText}
@@ -3489,14 +3448,6 @@ export default function TradingTerminal() {
         onSelectTimeframe={tf => {
           setTimeframe(tf);
           storage.set('tv_selected_timeframe', tf);
-        }}
-        onToggleVolumeIndicator={() => {
-          if (volumeRemoved) {
-            setVolumeRemoved(false);
-            setVolumeVisible(true);
-          } else {
-            setVolumeRemoved(true);
-          }
         }}
         onToggleReplay={() => {
           if (replayMode === 'off') enterReplay();
@@ -3596,7 +3547,6 @@ export default function TradingTerminal() {
           }}
           onDeleteSelected={deleteSelected}
           onClearDrawings={clearDrawings}
-          onRemoveVolume={() => setVolumeRemoved(true)}
         />
 
         <div id="center-col">
@@ -4017,10 +3967,6 @@ export default function TradingTerminal() {
               quickLots={quickLots}
               onQuickLotsChange={setQuickLots}
               onMarketOrder={side => handlePlaceOrder({ side, type: 'market', lots: Number(quickLots) || 1 })}
-              volumeRemoved={volumeRemoved}
-              volumeVisible={volumeVisible}
-              onToggleVolume={() => setVolumeVisible(v => !v)}
-              onRemoveVolume={() => setVolumeRemoved(true)}
             />
 
             {hintText && <div id="draw-hint">{hintText}</div>}

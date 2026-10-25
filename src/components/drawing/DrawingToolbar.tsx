@@ -30,7 +30,6 @@ interface DrawingToolbarProps {
   onToggleHideDrawings: () => void;
   onDeleteSelected: () => void;
   onClearDrawings: () => void;
-  onRemoveVolume: () => void;
 }
 
 const Svg = ({ children }: { children: React.ReactNode }) => (
@@ -225,8 +224,6 @@ export default function DrawingToolbar(props: DrawingToolbarProps) {
           <div className="tv-flyout-section">Remove Objects</div>
           {[
             [`Remove ${drawingsCount} Drawing${drawingsCount === 1 ? '' : 's'}`, () => props.onClearDrawings()],
-            ['Remove Volume Indicator', () => props.onRemoveVolume()],
-            ['Remove Drawings & Indicators', () => (props.onClearDrawings(), props.onRemoveVolume())],
           ].map(([label, fn]) => (
             <button
               key={label as string}

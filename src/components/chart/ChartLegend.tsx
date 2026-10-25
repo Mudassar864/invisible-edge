@@ -17,13 +17,9 @@ interface ChartLegendProps {
   quickLots: string;
   onQuickLotsChange: (value: string) => void;
   onMarketOrder: (side: 'buy' | 'sell') => void;
-  volumeRemoved: boolean;
-  volumeVisible: boolean;
-  onToggleVolume: () => void;
-  onRemoveVolume: () => void;
 }
 
-/** Top-left legend: symbol, OHLC of the hovered bar, quick buy / sell, volume row */
+/** Top-left legend: symbol, OHLC of the hovered bar, quick buy / sell */
 export default function ChartLegend({
   instrument,
   timeframe,
@@ -36,10 +32,6 @@ export default function ChartLegend({
   quickLots,
   onQuickLotsChange,
   onMarketOrder,
-  volumeRemoved,
-  volumeVisible,
-  onToggleVolume,
-  onRemoveVolume,
 }: ChartLegendProps) {
   const up = bar ? bar.close >= bar.open : true;
   const change = bar ? bar.close - bar.open : 0;
@@ -104,23 +96,6 @@ export default function ChartLegend({
           <span className="prc">{askText}</span>
         </button>
       </div>
-
-      {!volumeRemoved && (
-        <div className={`tv-indicator-row ${!volumeVisible ? 'hidden-ind' : ''}`}>
-          <span className="tv-ind-name">Vol</span>
-          <span className="tv-ind-val" style={{ color: up ? '#089981' : '#f23645' }}>
-            {bar ? Number(bar.volume || 0).toLocaleString() : '-'}
-          </span>
-          <span className="tv-ind-actions">
-            <button type="button" className="tv-ind-btn" title="Hide / Show Volume" onClick={onToggleVolume}>
-              {volumeVisible ? '👁' : '🚫'}
-            </button>
-            <button type="button" className="tv-ind-btn del" title="Remove Volume Indicator" onClick={onRemoveVolume}>
-              ✕
-            </button>
-          </span>
-        </div>
-      )}
     </div>
   );
 }

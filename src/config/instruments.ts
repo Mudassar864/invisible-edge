@@ -149,11 +149,17 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
     shortcut: 'Alt+F',
     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 5h18M3 9.5h18M3 14h18M3 19h18"/><circle cx="6" cy="5" r="1.6" fill="currentColor"/><circle cx="18" cy="19" r="1.6" fill="currentColor"/></svg>',
   },
+  fibext: {
+    group: 'fibs',
+    label: 'Trend-Based Fib Extension',
+    shortcut: 'Alt+Shift+E',
+    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 20l5-9 4 5"/><path d="M13 4h8M13 8h8M13 12h8" stroke-dasharray="2 1.5"/><circle cx="3" cy="20" r="1.6" fill="currentColor"/><circle cx="8" cy="11" r="1.6" fill="currentColor"/><circle cx="12" cy="16" r="1.6" fill="currentColor"/></svg>',
+  },
 
   brush: {
     group: 'shapes',
     label: 'Brush',
-    shortcut: '',
+    shortcut: 'Alt+Shift+B',
     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M18 3l3 3-9 9-4 1 1-4 9-9z"/><path d="M4 19c1.5-2 3.5-2 5-1s1 3-1 4-4 0-4-3z"/></svg>',
   },
   highlighter: {
@@ -165,14 +171,26 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
   rect: {
     group: 'shapes',
     label: 'Rectangle',
-    shortcut: '',
+    shortcut: 'Alt+Shift+R',
     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="6" width="16" height="12" rx="1"/><circle cx="4" cy="6" r="1.8" fill="currentColor"/><circle cx="20" cy="18" r="1.8" fill="currentColor"/></svg>',
   },
   ellipse: {
     group: 'shapes',
     label: 'Ellipse / Circle',
-    shortcut: '',
+    shortcut: 'Alt+Shift+O',
     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="12" rx="8" ry="5.5"/></svg>',
+  },
+  path: {
+    group: 'shapes',
+    label: 'Path',
+    shortcut: 'Alt+Shift+P',
+    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 18l6-8 5 5 6-9"/><path d="M16 6h4v4"/><circle cx="3" cy="18" r="1.6" fill="currentColor"/><circle cx="9" cy="10" r="1.6" fill="currentColor"/><circle cx="14" cy="15" r="1.6" fill="currentColor"/></svg>',
+  },
+  polyline: {
+    group: 'shapes',
+    label: 'Polyline',
+    shortcut: '',
+    svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 17l4-11 9 3 3 9z"/><circle cx="4" cy="17" r="1.6" fill="currentColor"/><circle cx="8" cy="6" r="1.6" fill="currentColor"/><circle cx="17" cy="9" r="1.6" fill="currentColor"/><circle cx="20" cy="18" r="1.6" fill="currentColor"/></svg>',
   },
   arrowMarker: {
     group: 'shapes',
@@ -184,7 +202,7 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
   text: {
     group: 'annos',
     label: 'Text',
-    shortcut: '',
+    shortcut: 'Alt+Shift+T',
     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 5h14v3M12 5v14M9 19h6"/></svg>',
   },
   callout: {
@@ -203,13 +221,13 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
   longpos: {
     group: 'positions',
     label: 'Long Position (Buy R:R)',
-    shortcut: '',
+    shortcut: 'Alt+Shift+L',
     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="16" height="8" fill="rgba(8,153,129,0.28)"/><rect x="4" y="12" width="16" height="7" fill="rgba(242,54,69,0.28)"/><path d="M3 12h18"/></svg>',
   },
   shortpos: {
     group: 'positions',
     label: 'Short Position (Sell R:R)',
-    shortcut: '',
+    shortcut: 'Alt+Shift+S',
     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="4" y="4" width="16" height="7" fill="rgba(242,54,69,0.28)"/><rect x="4" y="11" width="16" height="8" fill="rgba(8,153,129,0.28)"/><path d="M3 11h18"/></svg>',
   },
   measure: {
@@ -223,33 +241,8 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
 export const GROUP_MENUS: Record<string, { title: string; defaultTool: string; items: string[] }> = {
   cursors: { title: 'Cursors', defaultTool: 'cursor', items: ['cursor', 'dot', 'arrowCursor', 'eraser'] },
   lines: { title: 'Trend Line Tools', defaultTool: 'trend', items: ['trend', 'ray', 'infoline', 'extline', 'hline', 'hray', 'vline', 'crossline', 'channel'] },
-  fibs: { title: 'Gann & Fibonacci', defaultTool: 'fib', items: ['fib'] },
-  shapes: { title: 'Geometric Shapes', defaultTool: 'brush', items: ['brush', 'highlighter', 'rect', 'ellipse', 'arrowMarker'] },
+  fibs: { title: 'Gann & Fibonacci', defaultTool: 'fib', items: ['fib', 'fibext'] },
+  shapes: { title: 'Geometric Shapes', defaultTool: 'brush', items: ['brush', 'highlighter', 'rect', 'ellipse', 'path', 'polyline', 'arrowMarker'] },
   annos: { title: 'Annotation Tools', defaultTool: 'text', items: ['text', 'callout', 'pricelabel'] },
   positions: { title: 'Forecasting & Positions', defaultTool: 'longpos', items: ['longpos', 'shortpos'] },
 };
-
-export const TWO_CLICK_TOOLS = new Set([
-  'trend',
-  'ray',
-  'extline',
-  'infoline',
-  'channel',
-  'rect',
-  'ellipse',
-  'arrowMarker',
-  'fib',
-  'measure',
-  'longpos',
-  'shortpos',
-]);
-
-export const ONE_CLICK_TOOLS = new Set([
-  'hline',
-  'hray',
-  'vline',
-  'crossline',
-  'text',
-  'callout',
-  'pricelabel',
-]);

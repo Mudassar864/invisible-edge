@@ -1,11 +1,15 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { GROUP_MENUS, TOOL_DEFS } from '@/config/instruments';
 
 interface LeftDrawingToolbarProps {
   activeTool: string;
   magnetOn: boolean;
+  /** strong magnet always snaps to O/H/L/C; weak only when close */
+  magnetStrong: boolean;
+  favoriteTools: string[];
+  onToggleFavorite: (tool: string) => void;
   stayInDrawingMode: boolean;
   drawingsLocked: boolean;
   drawingsHidden: boolean;
@@ -26,6 +30,9 @@ interface LeftDrawingToolbarProps {
 export default function LeftDrawingToolbar({
   activeTool,
   magnetOn,
+  magnetStrong,
+  favoriteTools,
+  onToggleFavorite,
   stayInDrawingMode,
   drawingsLocked,
   drawingsHidden,
@@ -51,6 +58,18 @@ export default function LeftDrawingToolbar({
     positions: 'longpos',
   });
   const [openFlyout, setOpenFlyout] = useState<{ group: string; top: number } | null>(null);
+  // Floating favourites bar, draggable like TradingView's; position kept per browser
+  const [favPos, setFavPos] = useState<{ x: number; y: number } | null>(null);
+  const favDragRef = useRef<{ dx: number; dy: number } | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('tv_fav_bar_pos') || 'null');
+      if (saved && typeof saved.x === 'number' && typeof saved.y === 'number') setFavPos(saved);
+    } catch {
+      // storage unavailable
+    }
+  }, []);
 
   useEffect(() => {
     const def = TOOL_DEFS[activeTool];
@@ -91,7 +110,7 @@ export default function LeftDrawingToolbar({
               <button
                 type="button"
                 className={`tool-btn ${isGroupActive ? 'active' : ''}`}
-                title={def.label}
+                title={def.shortcut ? `${def.label} (${def.shortcut})` : def.label}
                 onClick={() => onSelectTool(currentToolKey)}
                 dangerouslySetInnerHTML={{ __html: def.svg }}
               />
@@ -145,13 +164,23 @@ export default function LeftDrawingToolbar({
           <button
             type="button"
             className={`tool-btn ${magnetOn ? 'on' : ''}`}
-            title="Magnet Mode — Snap to OHLC"
+            title={
+              !magnetOn
+                ? 'Magnet: off (click for weak magnet; hold Ctrl to snap)'
+                : magnetStrong
+                  ? 'Strong Magnet: always snaps to O/H/L/C (click to turn off)'
+                  : 'Weak Magnet: snaps near O/H/L/C (click for strong magnet)'
+            }
             onClick={onToggleMagnet}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7">
               <path d="M6 4v7a6 6 0 0 0 12 0V4" />
-              <path d="M6 4h3.5v5H6zM14.5 4H18v5h-3.5z" />
+              <path
+                d="M6 4h3.5v5H6zM14.5 4H18v5h-3.5z"
+                fill={magnetOn && magnetStrong ? 'currentColor' : 'none'}
+              />
             </svg>
+            {magnetOn && <span className="magnet-badge">{magnetStrong ? 'S' : 'W'}</span>}
           </button>
         </div>
 
@@ -297,6 +326,22 @@ export default function LeftDrawingToolbar({
                         <span dangerouslySetInnerHTML={{ __html: def.svg }} />
                         <span>{def.label}</span>
                         <span className="tv-flyout-shortcut">{def.shortcut}</span>
+                        {openFlyout.group !== 'cursors' && (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            className={`tv-fav-star ${favoriteTools.includes(toolKey) ? 'on' : ''}`}
+                            title={
+                              favoriteTools.includes(toolKey) ? 'Remove from favorites' : 'Add to favorites'
+                            }
+                            onClick={e => {
+                              e.stopPropagation();
+                              onToggleFavorite(toolKey);
+                            }}
+                          >
+                            {favoriteTools.includes(toolKey) ? '★' : '☆'}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -304,6 +349,58 @@ export default function LeftDrawingToolbar({
               );
             })()
           )}
+        </div>
+      )}
+
+      {favoriteTools.length > 0 && (
+        <div
+          id="fav-tools-bar"
+          style={favPos ? { left: favPos.x, top: favPos.y } : undefined}
+          onClick={e => e.stopPropagation()}
+        >
+          <span
+            className="fav-grip"
+            title="Drag to move"
+            onPointerDown={e => {
+              const bar = (e.currentTarget as HTMLElement).parentElement;
+              if (!bar) return;
+              const r = bar.getBoundingClientRect();
+              favDragRef.current = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={e => {
+              const d = favDragRef.current;
+              if (!d) return;
+              setFavPos({
+                x: Math.max(0, Math.min(window.innerWidth - 60, e.clientX - d.dx)),
+                y: Math.max(0, Math.min(window.innerHeight - 40, e.clientY - d.dy)),
+              });
+            }}
+            onPointerUp={() => {
+              favDragRef.current = null;
+              try {
+                if (favPos) localStorage.setItem('tv_fav_bar_pos', JSON.stringify(favPos));
+              } catch {
+                // storage unavailable
+              }
+            }}
+          >
+            ⋮⋮
+          </span>
+          {favoriteTools.map(toolKey => {
+            const def = TOOL_DEFS[toolKey];
+            if (!def) return null;
+            return (
+              <button
+                key={toolKey}
+                type="button"
+                className={`tool-btn ${activeTool === toolKey ? 'active' : ''}`}
+                title={def.shortcut ? `${def.label} (${def.shortcut})` : def.label}
+                onClick={() => onSelectTool(toolKey)}
+                dangerouslySetInnerHTML={{ __html: def.svg }}
+              />
+            );
+          })}
         </div>
       )}
     </>

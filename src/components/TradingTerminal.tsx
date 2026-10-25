@@ -15,6 +15,7 @@ import {
   CHANNEL_TOOLS,
   constrainPoint,
   dragHandleTo,
+  DRAWING_FONT,
   finalizePoints,
   hitHandle,
   hitLayout,
@@ -420,6 +421,9 @@ export default function TradingTerminal() {
   const hoverRef = useRef<DrawingPoint | null>(null);
   /** drawing under the pointer and the anchor under it (anchors show on hover, like TradingView) */
   const hoverDrawRef = useRef<{ id: string; role: HandleRole | null } | null>(null);
+  /** text drawing being typed into on the chart (its own text is hidden meanwhile) */
+  const editingTextIdRef = useRef<string | null>(null);
+  const lastTextEditEndRef = useRef(0);
   /** each tool remembers the style it was last given */
   const toolStylesRef = useRef<Record<string, ToolStyle>>({});
 
@@ -1211,14 +1215,18 @@ export default function TradingTerminal() {
 
       if (!RR_TOOLS.has(d.type)) {
         // All regular tools: one layout drives both painting and hit-testing
-        const layout = layoutDrawing(d, proj, !!d.preview);
+        const layout = layoutDrawing(
+          editingTextIdRef.current === d.id ? { ...d, text: ' ' } : d,
+          proj,
+          !!d.preview
+        );
         if (!d.preview) layoutsRef.current.set(d.id, layout);
         paintLayout(ctx, layout, {
           color: d.color || (d.type === 'highlighter' ? '#f2b94b' : '#2962ff'),
           width: d.width || 1.8,
           dash: d.dash,
           preview: d.preview,
-          selected: !!d.preview || selected || hovered,
+          selected: (!!d.preview || selected || hovered) && editingTextIdRef.current !== d.id,
           hotRole: hoverDrawRef.current?.id === d.id ? hoverDrawRef.current.role : null,
           isDark,
         });
@@ -1385,13 +1393,15 @@ export default function TradingTerminal() {
           const right = Math.min(pane.w, Math.max(...xs.map(v => v.x)));
           ctx.fillStyle = 'rgba(41, 98, 255, 0.2)';
           if (right > left) ctx.fillRect(left, pane.h, right - left, axisH);
-          const seen = new Set<number>();
-          for (const v of xs) {
-            if (v.x < 0 || v.x > pane.w || seen.has(v.time)) continue;
-            seen.add(v.time);
+          // Left to right; a label that would overlap the previous one is skipped
+          let lastRight = -Infinity;
+          for (const v of [...xs].sort((p, q) => p.x - q.x)) {
+            if (v.x < 0 || v.x > pane.w) continue;
             const text = fmtAxisTime(v.time);
             const tw = ctx.measureText(text).width + 12;
             const lx = Math.min(Math.max(v.x - tw / 2, 0), pane.w - tw);
+            if (lx < lastRight + 2) continue;
+            lastRight = lx + tw;
             ctx.fillStyle = '#2962ff';
             ctx.fillRect(lx, pane.h, tw, axisH);
             ctx.fillStyle = '#ffffff';
@@ -2402,81 +2412,117 @@ export default function TradingTerminal() {
   }, [commitDrawing, drawAll]);
 
   /** Inline text box on the chart, used to create and to edit text / callout notes */
-  const openTextEditor = useCallback(
-    (x: number, y: number, initial: string, onDone: (text: string | null) => void) => {
+  /**
+   * Edits a text / callout drawing right on the chart, TradingView style: a borderless
+   * field in the drawing's own font, colour and position. Enter finishes (Shift+Enter
+   * adds a line), Esc cancels, clicking elsewhere finishes.
+   */
+  const editDrawingText = useCallback(
+    (d: DrawingItem | null | undefined, isNew = false) => {
       const overlay = drawOverlayRef.current;
-      if (!overlay) return;
-      overlay.querySelector('input.draw-text-input')?.remove();
-      const input = document.createElement('input');
-      input.className = 'draw-text-input';
-      input.placeholder = 'Enter text & press Enter...';
-      input.value = initial;
-      input.style.left = `${x}px`;
-      input.style.top = `${y}px`;
+      if (!overlay || !d || !TOOL_DEFS[d.type]?.text || d.locked) return;
+      overlay.querySelector('.draw-text-inline')?.remove();
+
+      // Hide the drawing's own text while the field sits on top of it
+      editingTextIdRef.current = d.id;
+      drawAll();
+      const label = layoutsRef.current.get(d.id)?.prims.find(p => p.k === 'label');
+      if (!label || label.k !== 'label') {
+        editingTextIdRef.current = null;
+        drawAll();
+        return;
+      }
+
+      const callout = d.type === 'callout';
+      const fontPx = d.fontSize || (callout ? 13 : 14);
+      const lineH = Math.round(fontPx * 1.35);
+      const pad = label.pad ?? 0;
+      const field = document.createElement('textarea');
+      field.className = `draw-text-inline${callout ? ' callout' : ''}`;
+      field.value = d.text || '';
+      field.placeholder = 'Text';
+      field.rows = 1;
+      field.spellcheck = false;
+      Object.assign(field.style, {
+        left: `${label.x}px`,
+        top: `${label.y}px`,
+        font: `600 ${fontPx}px ${DRAWING_FONT}`,
+        lineHeight: `${lineH}px`,
+        padding: callout ? `3px ${pad}px 1px` : `0 ${pad}px`,
+        color: callout ? '#ffffff' : d.color || '#2962ff',
+        background: callout ? d.color || '#2962ff' : 'transparent',
+      });
+      const fit = () => {
+        field.style.width = '0px';
+        field.style.height = '0px';
+        field.style.width = `${Math.max(field.scrollWidth, fontPx * 2.4) + 2}px`;
+        field.style.height = `${field.scrollHeight}px`;
+      };
+
       let done = false;
-      const finish = (cancel: boolean) => {
+      const finish = (cancel: boolean, byClickAway = false) => {
         if (done) return;
         done = true;
-        const text = input.value.trim();
-        input.remove();
-        onDone(cancel ? null : text);
-      };
-      input.addEventListener('keydown', ev => {
-        ev.stopPropagation();
-        if (ev.key === 'Enter') {
-          ev.preventDefault();
-          finish(false);
-        } else if (ev.key === 'Escape') {
-          finish(true);
-        }
-      });
-      input.addEventListener('pointerdown', ev => ev.stopPropagation());
-      input.addEventListener('blur', () => finish(false));
-      overlay.appendChild(input);
-      input.focus();
-      input.select();
-    },
-    []
-  );
-
-  /** Double-click on a text or callout drawing edits its text in place */
-  const editDrawingText = useCallback(
-    (d: DrawingItem | null | undefined) => {
-      if (!d || !TOOL_DEFS[d.type]?.text || d.locked) return;
-      const anchor = d.points[d.type === 'callout' && d.points[1] ? 1 : 0];
-      const x = xForTime(anchor.time);
-      const y = yForPrice(anchor.price);
-      if (x == null || y == null) return;
-      openTextEditor(x, y - (d.type === 'callout' ? 24 : 10), d.text || '', text => {
-        if (text == null || text === d.text) return;
-        snapshot();
-        if (!text) {
+        if (byClickAway) lastTextEditEndRef.current = Date.now();
+        window.removeEventListener('pointerdown', onPressAway, true);
+        const text = field.value.replace(/\s+$/, '');
+        field.remove();
+        editingTextIdRef.current = null;
+        const drop = cancel ? isNew : !text.trim();
+        if (drop) {
+          // A new note left empty disappears without leaving an undo step behind
+          if (isNew) undoStackRef.current.pop();
+          else snapshot();
           drawingsRef.current = drawingsRef.current.filter(o => o.id !== d.id);
-          setSelectedId(null);
-          selectedIdRef.current = null;
-        } else {
+          if (selectedIdRef.current === d.id) {
+            setSelectedId(null);
+            selectedIdRef.current = null;
+          }
+        } else if (!cancel && text !== d.text) {
+          if (!isNew) snapshot();
           d.text = text;
         }
         saveDrawings();
+      };
+      field.addEventListener('input', fit);
+      field.addEventListener('keydown', ev => {
+        ev.stopPropagation();
+        if (ev.key === 'Enter' && !ev.shiftKey) {
+          ev.preventDefault();
+          finish(false);
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          finish(true);
+        }
       });
+      field.addEventListener('pointerdown', ev => ev.stopPropagation());
+      field.addEventListener('blur', () => finish(false, true));
+      // A press anywhere else finishes too (also when the window had no keyboard focus)
+      function onPressAway(ev: PointerEvent) {
+        if (ev.target !== field) finish(false, true);
+      }
+      window.addEventListener('pointerdown', onPressAway, true);
+      overlay.appendChild(field);
+      fit();
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
     },
-    [openTextEditor, saveDrawings, snapshot, xForTime, yForPrice]
+    [drawAll, saveDrawings, snapshot]
   );
 
-  /** Text / callout tool: type the note right on the chart */
+  /** Text / callout tool: the note appears where you click and you type straight onto the chart */
   const placeTextAt = useCallback(
     (tool: string, pt: DrawingPoint) => {
+      // The click that ends an edit must not start another note
+      if (Date.now() - lastTextEditEndRef.current < 350) return;
       const proj = getProjector();
       const box =
         tool === 'callout' && proj && pt.x != null && pt.y != null ? proj.toPoint(pt.x + 40, pt.y - 50) : null;
-      const bx = box ? xForTime(box.time) : null;
-      const by = box ? yForPrice(box.price) : null;
-      openTextEditor(bx ?? pt.x ?? 0, (by ?? pt.y ?? 0) - (box ? 24 : 10), '', text => {
-        if (text) commitDrawing({ type: tool, points: box ? [pt, box] : [pt], text });
-        else if (!stayInDrawingModeRef.current) selectTool('cursor');
-      });
+      commitDrawing({ type: tool, points: box ? [pt, box] : [pt], text: '' });
+      const d = drawingsRef.current[drawingsRef.current.length - 1];
+      if (d) editDrawingText(d, true);
     },
-    [commitDrawing, getProjector, openTextEditor, selectTool, xForTime, yForPrice]
+    [commitDrawing, editDrawingText, getProjector]
   );
 
   const lastStyleEditRef = useRef<{ id: string; at: number } | null>(null);
@@ -3595,7 +3641,7 @@ export default function TradingTerminal() {
               const target = e.target as HTMLElement;
               if (
                 target.closest(
-                  '#drawing-floating-bar, #drawing-context-menu, .legend, .chart-scale-controls, button, input, select'
+                  '#drawing-floating-bar, #drawing-context-menu, .legend, .chart-scale-controls, button, input, select, textarea'
                 )
               ) {
                 if (hoverCursor) setHoverCursor('');
@@ -3640,7 +3686,7 @@ export default function TradingTerminal() {
               const target = e.target as HTMLElement;
               if (
                 target.closest(
-                  '#drawing-floating-bar, #drawing-context-menu, .legend, .chart-scale-controls, button, input, select'
+                  '#drawing-floating-bar, #drawing-context-menu, .legend, .chart-scale-controls, button, input, select, textarea'
                 )
               ) {
                 return;

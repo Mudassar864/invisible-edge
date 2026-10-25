@@ -920,17 +920,31 @@ button.tf-btn.active {
   height: 100%;
   display: block;
 }
-.draw-text-input {
+/* Text typed straight onto the chart (text / callout tools) */
+.draw-text-inline {
   position: absolute;
   z-index: 15;
-  min-width: 130px;
-  background: var(--bg-panel);
-  color: var(--text-main);
-  border: 1px solid var(--accent);
-  border-radius: 4px;
-  padding: 4px 7px;
-  font-size: 13px;
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  outline: 1px dashed rgba(41, 98, 255, 0.75);
+  outline-offset: 3px;
+  resize: none;
+  overflow: hidden;
+  white-space: pre;
+  box-sizing: content-box;
+  min-height: 0;
+  pointer-events: auto;
+  caret-color: currentColor;
   user-select: text;
+}
+.draw-text-inline.callout {
+  border-radius: 3px;
+  outline-color: rgba(255, 255, 255, 0.5);
+}
+.draw-text-inline::placeholder {
+  color: inherit;
+  opacity: 0.45;
 }
 #draw-hint {
   position: absolute;

@@ -33,7 +33,8 @@ const BOX_HANDLES: { code: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'; fx
   { code: 'w', fx: 0, fy: 0.5, cursor: 'ew-resize' },
 ];
 
-const UI_FONT = '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif';
+/** Font of drawing labels (the inline text editor uses it too) */
+export const DRAWING_FONT = '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif';
 
 /** End of the ray from a through b, clipped just outside the pane */
 export function rayEnd(a: XY, b: XY, w: number, h: number): XY {
@@ -92,7 +93,7 @@ export function layoutDrawing(d: DrawingItem, p: Projector, preview = false): La
   const fill = d.fillOpacity ?? 0.18;
   const muted = p.isDark ? '#d1d4dc' : '#131722';
   const labelBg = p.isDark ? 'rgba(19,23,34,0.92)' : 'rgba(255,255,255,0.95)';
-  const smallFont = `11px ${UI_FONT}`;
+  const smallFont = `11px ${DRAWING_FONT}`;
   const def = TOOL_DEFS[d.type];
 
   /** Name tag next to a pattern point: above a peak, below a trough */
@@ -102,7 +103,7 @@ export function layoutDrawing(d: DrawingItem, p: Projector, preview = false): La
     const prev = xy[i - 1] ?? xy[i + 1];
     const next = xy[i + 1] ?? xy[i - 1];
     const peak = !prev || !next ? true : q.y <= Math.min(prev.y, next.y) + 0.5;
-    prims.push({ k: 'label', x: q.x, y: peak ? q.y - 22 : q.y + 6, anchor: 'center', text, bg: color, fg: '#fff', font: `600 11px ${UI_FONT}` });
+    prims.push({ k: 'label', x: q.x, y: peak ? q.y - 22 : q.y + 6, anchor: 'center', text, bg: color, fg: '#fff', font: `600 11px ${DRAWING_FONT}` });
   };
   const dashed = (u: XY, v: XY, text?: string) => {
     prims.push({ k: 'seg', x1: u.x, y1: u.y, x2: v.x, y2: v.y, dash: [4, 4], width: 1 });
@@ -187,7 +188,7 @@ export function layoutDrawing(d: DrawingItem, p: Projector, preview = false): La
           arc.push({ x: a.x + r * Math.cos(t), y: a.y + r * Math.sin(t) });
         }
         prims.push({ k: 'poly', pts: arc, width: 1 });
-        prims.push({ k: 'label', x: a.x + (len + 6) * dir, y: a.y - 8, anchor: dir > 0 ? 'left' : 'right', text: `${(dir > 0 ? deg : 180 - deg).toFixed(2)}°`, fg: color, font: `600 12px ${UI_FONT}` });
+        prims.push({ k: 'label', x: a.x + (len + 6) * dir, y: a.y - 8, anchor: dir > 0 ? 'left' : 'right', text: `${(dir > 0 ? deg : 180 - deg).toFixed(2)}°`, fg: color, font: `600 12px ${DRAWING_FONT}` });
       }
       pointHandles(2);
       break;
@@ -569,7 +570,7 @@ export function layoutDrawing(d: DrawingItem, p: Projector, preview = false): La
         [0, 0], [10, 11], [4, 11], [4, 26], [-4, 26], [-4, 11], [-10, 11],
       ].map(([dx, dy]) => ({ x: a.x + dx, y: a.y + dy * s }));
       prims.push({ k: 'poly', pts: shape, closed: true, fill: 1, width: 1 });
-      if (d.text) prims.push({ k: 'label', x: a.x, y: s > 0 ? a.y + 30 : a.y - 46, anchor: 'center', text: d.text, fg: color, font: `600 12px ${UI_FONT}` });
+      if (d.text) prims.push({ k: 'label', x: a.x, y: s > 0 ? a.y + 30 : a.y - 46, anchor: 'center', text: d.text, fg: color, font: `600 12px ${DRAWING_FONT}` });
       pointHandles(1);
       break;
     }
@@ -583,7 +584,7 @@ export function layoutDrawing(d: DrawingItem, p: Projector, preview = false): La
     case 'text': {
       if (!ok(a)) break;
       const fs = d.fontSize || 14;
-      prims.push({ k: 'label', x: a.x, y: a.y, text: d.text || 'Text', anchor: 'left', fg: color, font: `600 ${fs}px ${UI_FONT}`, pad: 2 });
+      prims.push({ k: 'label', x: a.x, y: a.y, text: d.text || 'Text', anchor: 'left', fg: color, font: `600 ${fs}px ${DRAWING_FONT}`, pad: 2 });
       pointHandles(1);
       break;
     }
@@ -593,7 +594,7 @@ export function layoutDrawing(d: DrawingItem, p: Projector, preview = false): La
       const box = ok(b) ? b : { x: a.x, y: a.y };
       const fs = d.fontSize || 13;
       if (ok(b)) prims.push({ k: 'seg', x1: a.x, y1: a.y, x2: box.x, y2: box.y });
-      prims.push({ k: 'label', x: box.x, y: box.y - 12, text: d.text || 'Note', anchor: 'left', bg: color, fg: '#fff', font: `600 ${fs}px ${UI_FONT}`, pad: 6 });
+      prims.push({ k: 'label', x: box.x, y: box.y - 12, text: d.text || 'Note', anchor: 'left', bg: color, fg: '#fff', font: `600 ${fs}px ${DRAWING_FONT}`, pad: 6 });
       if (ok(b)) pointHandles(2);
       break;
     }

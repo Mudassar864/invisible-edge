@@ -174,7 +174,9 @@ export default function DrawingOverlay({ armed, api, overlayRef, canvasRef }: Dr
         }
       }}
       onClick={e => {
-        if ((e.target as HTMLElement).tagName === 'INPUT' || !armed) return;
+        // Clicks inside the on-chart text field belong to the field
+        if (e.target !== e.currentTarget && e.target !== canvasRef.current) return;
+        if (!armed) return;
         const tool = api.activeTool();
         const def = TOOL_DEFS[tool];
         // The click that finishes a drawing can land after the tool went back to the cursor

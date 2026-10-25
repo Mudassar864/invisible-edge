@@ -10,21 +10,23 @@ import {
   Logical,
   Time,
 } from 'lightweight-charts';
-import { PRECISION_MAP, TIMEFRAME_SECONDS, TOOL_DEFS } from '@/config/instruments';
+import { PRECISION_MAP, TIMEFRAME_SECONDS } from '@/config/instruments';
 import {
+  CHANNEL_TOOLS,
+  constrainPoint,
   dragHandleTo,
+  finalizePoints,
   hitHandle,
   hitLayout,
   layoutDrawing,
-  normalizeChannelPoints,
   paintLayout,
   toolForShortcut,
-  TOOL_SPECS,
+  TOOL_DEFS,
   translatePoints,
   type HandleRole,
   type Layout,
   type Projector,
-} from '@/lib/drawing/engine';
+} from '@/lib/drawing';
 import {
   Candle,
   DrawingItem,
@@ -38,7 +40,15 @@ import {
   TimeframeId,
 } from '@/types/trading';
 import TopHeaderBar from './TopHeaderBar';
-import LeftDrawingToolbar from './LeftDrawingToolbar';
+import DrawingToolbar from './drawing/DrawingToolbar';
+import DrawingPropertiesBar, { type DrawingStyle } from './drawing/DrawingPropertiesBar';
+import DrawingContextMenu from './drawing/DrawingContextMenu';
+import DrawingSettingsDialog from './drawing/DrawingSettingsDialog';
+import DrawingOverlay, { type DrawingCreationApi } from './drawing/DrawingOverlay';
+import ChartLegend from './chart/ChartLegend';
+import ChartContextMenu from './chart/ChartContextMenu';
+import ScaleControls from './chart/ScaleControls';
+import ReplayBar from './chart/ReplayBar';
 import PaperTradingDock, { calcPositionPnl, fmtMoney } from './PaperTradingDock';
 import OrderTicketModal from './OrderTicketModal';
 import BalanceModal from './BalanceModal';
@@ -48,7 +58,6 @@ const PAGE = 500;
 const PAPER_STORAGE_KEY = 'tv_paper_trading_v1';
 const RR_TOOLS = new Set(['longpos', 'shortpos']);
 const FAV_STORAGE_KEY = 'tv_favorite_tools';
-const TEXT_TOOLS = new Set(['text', 'callout']);
 
 /**
  * When false, trades ignore the bid/ask spread: buys and sells both fill, close and
@@ -263,6 +272,9 @@ export default function TradingTerminal() {
   const magnetStrongRef = useRef(magnetStrong);
   magnetStrongRef.current = magnetStrong;
   const [favoriteTools, setFavoriteTools] = useState<string[]>([]);
+  const [favoritesVisible, setFavoritesVisible] = useState(true);
+  /** drawing whose settings dialog is open */
+  const [settingsId, setSettingsId] = useState<string | null>(null);
   const [stayInDrawingMode, setStayInDrawingMode] = useState(false);
   const [drawingsLocked, setDrawingsLocked] = useState(false);
   const [drawingsHidden, setDrawingsHidden] = useState(false);
@@ -391,8 +403,6 @@ export default function TradingTerminal() {
   const clipboardRef = useRef<DrawingItem | null>(null);
   const undoStackRef = useRef<string[]>([]);
   const draftRef = useRef<DrawingItem | null>(null);
-  const draftStartPxRef = useRef<{ x: number; y: number } | null>(null);
-  const brushingRef = useRef(false);
   const hoverRef = useRef<DrawingPoint | null>(null);
 
   const paperTagRectsRef = useRef<Array<TradeHit & { x: number; y: number; w: number; h: number }>>(
@@ -459,6 +469,7 @@ export default function TradingTerminal() {
     setVolumeRemoved(storage.get('tv_volume_removed') === 'true');
     setMagnetOn(storage.get('tv_magnet_on') === 'true');
     setMagnetStrong(storage.get('tv_magnet_strong') === 'true');
+    setFavoritesVisible(storage.get('tv_fav_bar_visible') !== 'false');
     try {
       const favs = JSON.parse(storage.get(FAV_STORAGE_KEY) || '[]');
       if (Array.isArray(favs)) setFavoriteTools(favs.filter(t => typeof t === 'string' && TOOL_DEFS[t]));
@@ -1301,7 +1312,7 @@ export default function TradingTerminal() {
         renderOne(
           {
             ...draft,
-            points: draft.type === 'channel' ? normalizeChannelPoints(draft.points) : draft.points,
+            points: finalizePoints(draft.type, draft.points),
             preview: true,
           },
           true
@@ -2149,8 +2160,6 @@ export default function TradingTerminal() {
       setActiveTool(tool);
       activeToolRef.current = tool;
       draftRef.current = null;
-      draftStartPxRef.current = null;
-      brushingRef.current = false;
       chartRef.current?.applyOptions({
         crosshair: {
           mode: tool === 'arrowCursor' ? CrosshairMode.Hidden : CrosshairMode.Normal,
@@ -2167,9 +2176,9 @@ export default function TradingTerminal() {
       const pts = partial.points.map(p => ({ time: p.time, price: p.price }));
       const inst = instrumentRef.current;
 
-      if (partial.type === 'channel' && pts.length === 3) {
-        pts.splice(0, 3, ...normalizeChannelPoints(pts));
-      } else if (partial.type === 'channel' && pts.length === 2) {
+      if (CHANNEL_TOOLS.has(partial.type) && pts.length >= 3) {
+        pts.splice(0, pts.length, ...finalizePoints(partial.type, pts));
+      } else if (CHANNEL_TOOLS.has(partial.type) && pts.length === 2) {
         const offset =
           (pts[1].price - pts[0].price) * 0.4 ||
           (PRECISION_MAP[inst]?.minMove || 0.001) * 40;
@@ -2184,10 +2193,11 @@ export default function TradingTerminal() {
         type: partial.type,
         points: pts,
         text: partial.text || '',
-        color: partial.color || defaultColorRef.current,
+        color: partial.color || TOOL_DEFS[partial.type]?.defaultColor || defaultColorRef.current,
         width: partial.width || defaultWidthRef.current,
         dash: partial.dash || defaultDashRef.current,
         fillOpacity: partial.fillOpacity ?? defaultFillOpacityRef.current,
+        ...(partial.fontSize ? { fontSize: partial.fontSize } : {}),
         locked: false,
       };
       drawingsRef.current.push(d);
@@ -2219,7 +2229,6 @@ export default function TradingTerminal() {
   const deleteSelected = useCallback(() => {
     if (draftRef.current) {
       draftRef.current = null;
-      draftStartPxRef.current = null;
       drawAll();
       return;
     }
@@ -2277,10 +2286,9 @@ export default function TradingTerminal() {
   /** Ends a path / polyline draft; the last point is the live hover point and is dropped */
   const finishMultiDraft = useCallback(() => {
     const d = draftRef.current;
-    if (!d || TOOL_SPECS[d.type]?.create !== 'multi') return false;
+    if (!d || TOOL_DEFS[d.type]?.create !== 'multi') return false;
     const pts = d.points.slice(0, -1);
     draftRef.current = null;
-    draftStartPxRef.current = null;
     if (pts.length >= 2) commitDrawing({ ...d, points: pts });
     else drawAll();
     return true;
@@ -2327,7 +2335,7 @@ export default function TradingTerminal() {
   /** Double-click on a text or callout drawing edits its text in place */
   const editDrawingText = useCallback(
     (d: DrawingItem | null | undefined) => {
-      if (!d || !TEXT_TOOLS.has(d.type) || d.locked) return;
+      if (!d || !TOOL_DEFS[d.type]?.text || d.locked) return;
       const anchor = d.points[d.type === 'callout' && d.points[1] ? 1 : 0];
       const x = xForTime(anchor.time);
       const y = yForPrice(anchor.price);
@@ -2346,6 +2354,100 @@ export default function TradingTerminal() {
       });
     },
     [openTextEditor, saveDrawings, snapshot, xForTime, yForPrice]
+  );
+
+  /** Text / callout tool: type the note right on the chart */
+  const placeTextAt = useCallback(
+    (tool: string, pt: DrawingPoint) => {
+      const proj = getProjector();
+      const box =
+        tool === 'callout' && proj && pt.x != null && pt.y != null ? proj.toPoint(pt.x + 40, pt.y - 50) : null;
+      const bx = box ? xForTime(box.time) : null;
+      const by = box ? yForPrice(box.price) : null;
+      openTextEditor(bx ?? pt.x ?? 0, (by ?? pt.y ?? 0) - (box ? 24 : 10), '', text => {
+        if (text) commitDrawing({ type: tool, points: box ? [pt, box] : [pt], text });
+        else if (!stayInDrawingModeRef.current) selectTool('cursor');
+      });
+    },
+    [commitDrawing, getProjector, openTextEditor, selectTool, xForTime, yForPrice]
+  );
+
+  const lastStyleEditRef = useRef<{ id: string; at: number } | null>(null);
+  /** Colour / width / style / fill from the properties bar: the selection and the defaults */
+  const updateDrawingStyle = useCallback(
+    (patch: Partial<DrawingStyle>) => {
+      if (patch.color) {
+        setDefaultColor(patch.color);
+        defaultColorRef.current = patch.color;
+      }
+      if (patch.width) {
+        setDefaultWidth(patch.width);
+        defaultWidthRef.current = patch.width;
+      }
+      if (patch.dash) {
+        setDefaultDash(patch.dash);
+        defaultDashRef.current = patch.dash;
+      }
+      if (patch.fillOpacity != null) {
+        setDefaultFillOpacity(patch.fillOpacity);
+        defaultFillOpacityRef.current = patch.fillOpacity;
+      }
+      const sel = drawingsRef.current.find(d => d.id === selectedIdRef.current);
+      if (sel) {
+        if (sel.locked) return;
+        // One undo step per burst of edits (e.g. dragging the opacity slider)
+        const last = lastStyleEditRef.current;
+        if (!last || last.id !== sel.id || Date.now() - last.at > 1000) snapshot();
+        lastStyleEditRef.current = { id: sel.id, at: Date.now() };
+        Object.assign(sel, patch);
+        saveDrawings();
+      } else if (draftRef.current) {
+        Object.assign(draftRef.current, patch);
+        drawAll();
+      }
+    },
+    [drawAll, saveDrawings, snapshot]
+  );
+
+  const reorderDrawing = useCallback(
+    (id: string, front: boolean) => {
+      const i = drawingsRef.current.findIndex(d => d.id === id);
+      if (i < 0) return;
+      snapshot();
+      const [d] = drawingsRef.current.splice(i, 1);
+      if (front) drawingsRef.current.push(d);
+      else drawingsRef.current.unshift(d);
+      saveDrawings();
+    },
+    [saveDrawings, snapshot]
+  );
+
+  const toggleDrawingLock = useCallback(
+    (id: string) => {
+      const d = drawingsRef.current.find(o => o.id === id);
+      if (!d) return;
+      snapshot();
+      d.locked = !d.locked;
+      saveDrawings();
+    },
+    [saveDrawings, snapshot]
+  );
+
+  /** Settings dialog "Ok": style, text and exact coordinates (times snap to a bar) */
+  const applyDrawingSettings = useCallback(
+    (id: string, patch: Partial<DrawingItem>) => {
+      const d = drawingsRef.current.find(o => o.id === id);
+      if (!d) return;
+      snapshot();
+      const points = patch.points?.map(p => {
+        const l = logicalForTime(p.time);
+        const t = l != null ? timeForLogical(Math.round(l)) : null;
+        return { time: t ?? p.time, price: p.price };
+      });
+      Object.assign(d, patch, points ? { points: finalizePoints(d.type, points) } : {});
+      saveDrawings();
+    },
+    [logicalForTime, saveDrawings, snapshot, timeForLogical]
   );
 
   // Event point conversion & hit testing
@@ -2579,8 +2681,16 @@ export default function TradingTerminal() {
       }
 
       if (dragRef.current.role != null) {
-        // A handle: move just that point / edge / channel width
-        d.points = dragHandleTo(d, dragRef.current.role, pt, dragRef.current.points);
+        // A handle: move just that point / edge / channel width; Shift locks the angle
+        const role = dragRef.current.role;
+        const orig = dragRef.current.points;
+        let target = pt;
+        const proj = e.shiftKey && typeof role === 'number' && orig.length > 1 ? getProjector() : null;
+        if (proj && typeof role === 'number') {
+          const anchor = orig.length === 2 ? orig[1 - role] : orig[role > 0 ? role - 1 : 1];
+          target = constrainPoint(d.type, anchor, pt, proj);
+        }
+        d.points = dragHandleTo(d, role, target, orig);
       } else {
         // The body: move the whole drawing by whole bars and by price
         const la = logicalForTime(dragRef.current.anchor.time);
@@ -2685,6 +2795,7 @@ export default function TradingTerminal() {
     commitTradeLevel,
     drawAll,
     eventPoint,
+    getProjector,
     isValidPendingPrice,
     isValidTradeLevel,
     loadOlder,
@@ -2757,7 +2868,6 @@ export default function TradingTerminal() {
         selectedTradeRef.current = null;
         if (draftRef.current) {
           draftRef.current = null;
-          draftStartPxRef.current = null;
           drawAll();
           return;
         }
@@ -3113,6 +3223,7 @@ export default function TradingTerminal() {
 
   let hintText = '';
   if (replayMode === 'pick') hintText = 'Click a bar to start replay. Esc cancels.';
+  else if (TOOL_DEFS[activeTool]?.group === 'cursors' && activeTool !== 'eraser') hintText = '';
   else if (activeTool === 'eraser')
     hintText = 'Eraser Mode: Click any drawing on the chart to delete it.';
   else if (RR_TOOLS.has(activeTool))
@@ -3121,31 +3232,60 @@ export default function TradingTerminal() {
     }: Click on the chart to place R:R Position (then drag green TP / red SL handles to adjust).`;
   else {
     const label = TOOL_DEFS[activeTool]?.label || activeTool;
-    const mode = TOOL_SPECS[activeTool]?.create;
+    const def = TOOL_DEFS[activeTool];
+    const mode = def?.create;
     const draftPts = draftRef.current?.points.length ?? 0;
     if (mode === 'multi')
       hintText = draftPts
-        ? 'Click to add points · double-click or Enter to finish · Esc cancels'
+        ? 'Click to add points · double-click or Enter to finish · Shift locks the angle · Esc cancels'
         : `${label}: click to place the first point`;
-    else if (mode === 'three')
+    else if (mode === 'n') {
+      const count = def.count ?? 2;
+      const placed = draftPts ? draftPts - 1 : 0;
+      const what = def.pointNames
+        ? `point ${def.pointNames[placed]}`
+        : placed === 0
+          ? 'the first point'
+          : `point ${placed + 1} of ${count}`;
       hintText = !draftPts
-        ? `${label}: click the first point`
-        : draftPts === 2
-        ? 'Click the second point'
-        : 'Click to set the third point · Esc cancels';
-    else if (mode === 'two')
-      hintText = draftPts
-        ? 'Click the second point (or release the drag) · Esc cancels'
-        : `${label}: click & drag, or click two points`;
+        ? `${label}: click ${what}${count === 2 ? ' (or click & drag)' : ''}`
+        : `Click ${what} · Shift locks the angle · Esc cancels`;
+    }
     else if (mode === 'one') hintText = `${label}: click on the chart to place it`;
     else if (mode === 'text') hintText = `${label}: click where the text should go`;
     else if (mode === 'free') hintText = 'Click and drag to draw freehand.';
   }
 
-  const barUp = legendBar ? legendBar.close >= legendBar.open : true;
-  const barChange = legendBar ? legendBar.close - legendBar.open : 0;
-  const barPctNum = legendBar && legendBar.open ? (barChange / legendBar.open) * 100 : 0;
-  const barPct = barPctNum.toFixed(2) === '-0.00' ? '0.00' : barPctNum.toFixed(2);
+  const contextMenuDrawing = contextMenu?.drawingId
+    ? drawingsRef.current.find(d => d.id === contextMenu.drawingId)
+    : undefined;
+  const settingsDrawing = settingsId ? drawingsRef.current.find(d => d.id === settingsId) ?? null : null;
+
+  const creationApi: DrawingCreationApi = {
+    activeTool: () => activeToolRef.current,
+    eventPoint,
+    projector: getProjector,
+    draftRef,
+    newDraft: (tool, points) => ({
+      id: 'draft',
+      type: tool,
+      color: TOOL_DEFS[tool]?.defaultColor || defaultColorRef.current,
+      width: defaultWidthRef.current,
+      dash: defaultDashRef.current,
+      fillOpacity: defaultFillOpacityRef.current,
+      points,
+    }),
+    commit: commitDrawing,
+    placePosition: (tool, pt) => commitDrawing({ type: tool, points: createDefaultRRPoints(tool, pt) }),
+    finishMulti: finishMultiDraft,
+    placeText: placeTextAt,
+    setHover: pt => {
+      hoverRef.current = pt;
+    },
+    redraw: drawAll,
+    bumpTick: () => setDrawingsTick(t => t + 1),
+    touchSlop,
+  };
 
   return (
     <div id="app-shell" data-theme={theme} onClick={() => setContextMenu(null)}>
@@ -3205,7 +3345,7 @@ export default function TradingTerminal() {
       />
 
       <div id="workspace">
-        <LeftDrawingToolbar
+        <DrawingToolbar
           activeTool={activeTool}
           magnetOn={magnetOn}
           stayInDrawingMode={stayInDrawingMode}
@@ -3230,21 +3370,31 @@ export default function TradingTerminal() {
           }}
           magnetStrong={magnetStrong}
           onToggleMagnet={() => {
-            // Cycles off -> weak -> strong -> off
-            const nextOn = !magnetOn ? true : !magnetStrong;
-            const nextStrong = magnetOn && !magnetStrong;
-            setMagnetOn(nextOn);
-            setMagnetStrong(nextStrong);
-            storage.set('tv_magnet_on', String(nextOn));
-            storage.set('tv_magnet_strong', String(nextStrong));
+            setMagnetOn(!magnetOn);
+            storage.set('tv_magnet_on', String(!magnetOn));
+          }}
+          onSetMagnetMode={strong => {
+            setMagnetOn(true);
+            setMagnetStrong(strong);
+            storage.set('tv_magnet_on', 'true');
+            storage.set('tv_magnet_strong', String(strong));
           }}
           favoriteTools={favoriteTools}
+          favoritesVisible={favoritesVisible}
+          onToggleFavoritesBar={() => {
+            setFavoritesVisible(v => {
+              storage.set('tv_fav_bar_visible', String(!v));
+              return !v;
+            });
+          }}
           onToggleFavorite={tool => {
             setFavoriteTools(prev => {
               const next = prev.includes(tool) ? prev.filter(t => t !== tool) : [...prev, tool];
               storage.set(FAV_STORAGE_KEY, JSON.stringify(next));
               return next;
             });
+            setFavoritesVisible(true);
+            storage.set('tv_fav_bar_visible', 'true');
           }}
           onToggleStayInDrawing={() => {
             setStayInDrawingMode(s => {
@@ -3438,7 +3588,7 @@ export default function TradingTerminal() {
 
               setSelectedId(hit.id);
               selectedIdRef.current = hit.id;
-              if (e.detail >= 2 && TEXT_TOOLS.has(hit.type) && !drawingsLockedRef.current) {
+              if (e.detail >= 2 && TOOL_DEFS[hit.type]?.text && !drawingsLockedRef.current) {
                 drawAll();
                 editDrawingText(hit);
                 return;
@@ -3478,807 +3628,235 @@ export default function TradingTerminal() {
           >
             {/* Floating Drawing Properties Bar */}
             {showFloatingBar && (
-              <div
-                id="drawing-floating-bar"
-                onPointerDown={e => e.stopPropagation()}
-                onClick={e => e.stopPropagation()}
+              <DrawingPropertiesBar
+                drawing={selectedDrawing ?? null}
+                activeTool={activeTool}
+                style={{
+                  color: currentBarColor,
+                  width: currentBarWidth,
+                  dash: currentBarDash,
+                  fillOpacity: currentBarOpacity,
+                }}
+                onStyleChange={updateDrawingStyle}
+                onEditText={() => editDrawingText(selectedDrawing)}
+                onSettings={() => selectedDrawing && setSettingsId(selectedDrawing.id)}
+                onClone={() => cloneDrawing(selectedDrawing)}
+                onToggleLock={() => selectedDrawing && toggleDrawingLock(selectedDrawing.id)}
+                onBringToFront={() => selectedDrawing && reorderDrawing(selectedDrawing.id, true)}
+                onSendToBack={() => selectedDrawing && reorderDrawing(selectedDrawing.id, false)}
+                onDelete={() => selectedDrawing && deleteDrawingById(selectedDrawing.id)}
               >
-                <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#fff', marginRight: 4 }}>
-                  {selectedDrawing
-                    ? TOOL_DEFS[selectedDrawing.type]?.label || selectedDrawing.type.toUpperCase()
-                    : TOOL_DEFS[activeTool]?.label || activeTool.toUpperCase()}
-                </span>
-                {[
-                  '#2962ff',
-                  '#089981',
-                  '#f23645',
-                  '#f2b94b',
-                  '#ab47bc',
-                  '#00bcd4',
-                  '#ff9800',
-                  '#ffffff',
-                ].map(c => (
-                  <button
-                    key={c}
-                    type="button"
-                    className={`color-swatch ${currentBarColor === c ? 'active' : ''}`}
-                    style={{ background: c }}
-                    title={`Set color ${c}`}
-                    onClick={() => {
-                      setDefaultColor(c);
-                      defaultColorRef.current = c;
-                      if (selectedDrawing) {
-                        snapshot();
-                        selectedDrawing.color = c;
-                        saveDrawings();
-                      } else if (draftRef.current) {
-                        draftRef.current.color = c;
-                        drawAll();
-                      }
-                    }}
-                  />
-                ))}
-                <select
-                  value={currentBarWidth}
-                  style={{ padding: '2px 5px', fontSize: 11 }}
-                  title="Border / Line Width"
-                  onChange={e => {
-                    const w = Number(e.target.value);
-                    setDefaultWidth(w);
-                    defaultWidthRef.current = w;
-                    if (selectedDrawing) {
-                      snapshot();
-                      selectedDrawing.width = w;
-                      saveDrawings();
-                    }
-                  }}
-                >
-                  <option value={1}>1px</option>
-                  <option value={2}>2px</option>
-                  <option value={3}>3px</option>
-                  <option value={4}>4px</option>
-                </select>
-                <select
-                  value={currentBarDash}
-                  style={{ padding: '2px 5px', fontSize: 11 }}
-                  title="Line Style"
-                  onChange={e => {
-                    const dsh = e.target.value as 'solid' | 'dashed' | 'dotted';
-                    setDefaultDash(dsh);
-                    defaultDashRef.current = dsh;
-                    if (selectedDrawing) {
-                      snapshot();
-                      selectedDrawing.dash = dsh;
-                      saveDrawings();
-                    }
-                  }}
-                >
-                  <option value="solid">Solid</option>
-                  <option value="dashed">Dashed</option>
-                  <option value="dotted">Dotted</option>
-                </select>
-                <select
-                  value={currentBarOpacity}
-                  style={{ padding: '2px 5px', fontSize: 11 }}
-                  title="Fill Opacity"
-                  onChange={e => {
-                    const op = Number(e.target.value);
-                    setDefaultFillOpacity(op);
-                    defaultFillOpacityRef.current = op;
-                    if (selectedDrawing) {
-                      snapshot();
-                      selectedDrawing.fillOpacity = op;
-                      saveDrawings();
-                    }
-                  }}
-                >
-                  <option value={0}>Fill 0%</option>
-                  <option value={0.1}>Fill 10%</option>
-                  <option value={0.18}>Fill 18%</option>
-                  <option value={0.3}>Fill 30%</option>
-                  <option value={0.45}>Fill 45%</option>
-                </select>
-                {selectedDrawing &&
-                  RR_TOOLS.has(selectedDrawing.type) &&
-                  selectedDrawing.points[0] &&
-                  selectedDrawing.points[1] && (
-                    <>
-                      <button
-                        type="button"
-                        style={{
-                          padding: '3px 8px',
-                          fontSize: 11,
-                          fontWeight: 700,
-                          background: selectedDrawing.type === 'longpos' ? '#089981' : '#f23645',
-                          borderColor: selectedDrawing.type === 'longpos' ? '#089981' : '#f23645',
-                          color: '#fff',
-                        }}
-                        title={`Instantly open paper position at exact entry ${formatPrice(selectedDrawing.points[0]?.price)}`}
-                        onClick={() => {
-                          const rr = getRRGeometry(selectedDrawing);
-                          if (!rr) return;
-                          handlePlaceOrder({
-                            side: rr.isLong ? 'buy' : 'sell',
-                            type: 'market',
-                            lots: Number(quickLots) || 1,
-                            price: rr.entryPrice,
-                            tp: rr.targetPrice,
-                            sl: rr.stopPrice,
-                          });
-                        }}
-                      >
-                        ⚡ Execute {selectedDrawing.type === 'longpos' ? 'Buy' : 'Sell'}
-                      </button>
-                      <button
-                        type="button"
-                        style={{
-                          padding: '3px 7px',
-                          fontSize: 11,
-                          background: '#2a2e39',
-                          borderColor: '#434651',
-                          color: '#d1d4dc',
-                        }}
-                        title="Open detailed order ticket for this position"
-                        onClick={() => {
-                          const rr = getRRGeometry(selectedDrawing);
-                          if (!rr) return;
-                          setOrderPrefill({
-                            side: rr.isLong ? 'buy' : 'sell',
-                            type: 'market',
-                            price: formatPrice(rr.entryPrice),
-                            tp: formatPrice(rr.targetPrice),
-                            sl: formatPrice(rr.stopPrice),
-                          });
-                          setOrderModalOpen(true);
-                        }}
-                      >
-                        Order Ticket
-                      </button>
-                    </>
-                  )}
-                {selectedDrawing && (
-                  <>
-                    {TEXT_TOOLS.has(selectedDrawing.type) && !selectedDrawing.locked && (
-                      <button
-                        type="button"
-                        style={{ padding: '3px 7px', fontSize: 11, color: 'var(--text-main)' }}
-                        title="Edit Text (double-click)"
-                        onClick={() => editDrawingText(selectedDrawing)}
-                      >
-                        ✎ Text
-                      </button>
+                  {selectedDrawing &&
+                    RR_TOOLS.has(selectedDrawing.type) &&
+                    selectedDrawing.points[0] &&
+                    selectedDrawing.points[1] && (
+                      <>
+                        <button
+                          type="button"
+                          style={{
+                            padding: '3px 8px',
+                            fontSize: 11,
+                            fontWeight: 700,
+                            background: selectedDrawing.type === 'longpos' ? '#089981' : '#f23645',
+                            borderColor: selectedDrawing.type === 'longpos' ? '#089981' : '#f23645',
+                            color: '#fff',
+                          }}
+                          title={`Instantly open paper position at exact entry ${formatPrice(selectedDrawing.points[0]?.price)}`}
+                          onClick={() => {
+                            const rr = getRRGeometry(selectedDrawing);
+                            if (!rr) return;
+                            handlePlaceOrder({
+                              side: rr.isLong ? 'buy' : 'sell',
+                              type: 'market',
+                              lots: Number(quickLots) || 1,
+                              price: rr.entryPrice,
+                              tp: rr.targetPrice,
+                              sl: rr.stopPrice,
+                            });
+                          }}
+                        >
+                          ⚡ Execute {selectedDrawing.type === 'longpos' ? 'Buy' : 'Sell'}
+                        </button>
+                        <button
+                          type="button"
+                          style={{
+                            padding: '3px 7px',
+                            fontSize: 11,
+                            background: '#2a2e39',
+                            borderColor: '#434651',
+                            color: '#d1d4dc',
+                          }}
+                          title="Open detailed order ticket for this position"
+                          onClick={() => {
+                            const rr = getRRGeometry(selectedDrawing);
+                            if (!rr) return;
+                            setOrderPrefill({
+                              side: rr.isLong ? 'buy' : 'sell',
+                              type: 'market',
+                              price: formatPrice(rr.entryPrice),
+                              tp: formatPrice(rr.targetPrice),
+                              sl: formatPrice(rr.stopPrice),
+                            });
+                            setOrderModalOpen(true);
+                          }}
+                        >
+                          Order Ticket
+                        </button>
+                      </>
                     )}
-                    <button
-                      type="button"
-                      style={{ padding: '3px 7px', fontSize: 11, color: 'var(--text-main)' }}
-                      title="Clone (Ctrl+D)"
-                      onClick={() => cloneDrawing(selectedDrawing)}
-                    >
-                      ⧉
-                    </button>
-                    <button
-                      type="button"
-                      style={{
-                        padding: '3px 7px',
-                        fontSize: 11,
-                        color: selectedDrawing.locked ? '#2962ff' : 'var(--text-main)',
-                      }}
-                      title={selectedDrawing.locked ? 'Unlock Drawing' : 'Lock Drawing'}
-                      onClick={() => {
-                        snapshot();
-                        selectedDrawing.locked = !selectedDrawing.locked;
-                        saveDrawings();
-                      }}
-                    >
-                      {selectedDrawing.locked ? '🔒' : '🔓'}
-                    </button>
-                    <button
-                      type="button"
-                      style={{ padding: '3px 8px', fontSize: 11, color: '#ff6b78' }}
-                      onClick={() => deleteDrawingById(selectedDrawing.id)}
-                      title="Delete Drawing (Del)"
-                    >
-                      🗑 Delete
-                    </button>
-                  </>
-                )}
-              </div>
+              </DrawingPropertiesBar>
             )}
 
-            {/* Right-Click Context Menu on Drawing or Chart */}
-            {contextMenu && (
-              <div
-                id="drawing-context-menu"
-                style={{ left: contextMenu.x, top: contextMenu.y }}
-                onPointerDown={e => e.stopPropagation()}
-                onClick={e => e.stopPropagation()}
-              >
-                {contextMenu.drawingId ? (
-                  <>
-                    <div
-                      style={{
-                        padding: '4px 12px 6px',
-                        fontSize: 11,
-                        fontWeight: 700,
-                        color: '#9ba0ab',
-                        borderBottom: '1px solid #2a2e39',
-                      }}
-                    >
-                      Drawing Options
-                    </div>
-                    <button
-                      type="button"
-                      className="ctx-item"
-                      onClick={() => {
-                        cloneDrawing(drawingsRef.current.find(d => d.id === contextMenu.drawingId));
-                      }}
-                    >
-                      <span>Clone</span>
-                      <span style={{ color: '#787b86' }}>Ctrl+D</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="ctx-item"
-                      onClick={() => {
-                        const target = drawingsRef.current.find(d => d.id === contextMenu.drawingId);
-                        if (target) {
-                          snapshot();
-                          target.locked = !target.locked;
-                          saveDrawings();
-                        }
-                        setContextMenu(null);
-                      }}
-                    >
-                      <span>Lock / Unlock</span>
-                      <span style={{ color: '#787b86' }}>🔒</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="ctx-item danger"
-                      onClick={() => {
-                        deleteDrawingById(contextMenu.drawingId!);
-                        setContextMenu(null);
-                      }}
-                    >
-                      <span>Delete Drawing</span>
-                      <span>Del</span>
-                    </button>
-                  </>
-                ) : contextMenu.price != null ? (
-                  <>
-                    <div
-                      style={{
-                        padding: '4px 12px 6px',
-                        fontSize: 11,
-                        fontWeight: 700,
-                        color: '#9ba0ab',
-                        borderBottom: '1px solid #2a2e39',
-                      }}
-                    >
-                      Trade @ {formatPrice(contextMenu.price)}
-                    </div>
-                    <button
-                      type="button"
-                      className="ctx-item"
-                      style={{ color: '#089981', fontWeight: 600 }}
-                      onClick={() => {
-                        handlePlaceOrder({
-                          side: 'buy',
-                          type: 'market',
-                          lots: Number(quickLots) || 1,
-                          price: contextMenu.price,
-                        });
-                        setContextMenu(null);
-                      }}
-                    >
-                      <span>Buy {quickLots} Lot @ {formatPrice(contextMenu.price)}</span>
-                      <span>BUY</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="ctx-item"
-                      style={{ color: '#f23645', fontWeight: 600 }}
-                      onClick={() => {
-                        handlePlaceOrder({
-                          side: 'sell',
-                          type: 'market',
-                          lots: Number(quickLots) || 1,
-                          price: contextMenu.price,
-                        });
-                        setContextMenu(null);
-                      }}
-                    >
-                      <span>Sell {quickLots} Lot @ {formatPrice(contextMenu.price)}</span>
-                      <span>SELL</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="ctx-item"
-                      onClick={() => {
-                        if (contextMenu.time != null && contextMenu.price != null) {
-                          const rrPts = createDefaultRRPoints('longpos', {
-                            time: contextMenu.time,
-                            price: contextMenu.price,
-                          });
-                          commitDrawing({ type: 'longpos', points: rrPts });
-                        }
-                        setContextMenu(null);
-                      }}
-                    >
-                      <span>Place Long Position (Buy R:R)</span>
-                      <span>📈</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="ctx-item"
-                      onClick={() => {
-                        if (contextMenu.time != null && contextMenu.price != null) {
-                          const rrPts = createDefaultRRPoints('shortpos', {
-                            time: contextMenu.time,
-                            price: contextMenu.price,
-                          });
-                          commitDrawing({ type: 'shortpos', points: rrPts });
-                        }
-                        setContextMenu(null);
-                      }}
-                    >
-                      <span>Place Short Position (Sell R:R)</span>
-                      <span>📉</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="ctx-item"
-                      onClick={() => {
-                        setOrderPrefill({
-                          side: 'buy',
-                          type: 'limit',
-                          price: formatPrice(contextMenu.price),
-                        });
-                        setOrderModalOpen(true);
-                        setContextMenu(null);
-                      }}
-                    >
-                      <span>Order Ticket at this price...</span>
-                      <span>➕</span>
-                    </button>
-                  </>
-                ) : null}
-              </div>
+            {/* Right-click menus: on a drawing, or trade at a price */}
+            {contextMenu && contextMenuDrawing && (
+              <DrawingContextMenu
+                x={contextMenu.x}
+                y={contextMenu.y}
+                drawing={contextMenuDrawing}
+                onSettings={() => {
+                  setSettingsId(contextMenuDrawing.id);
+                  setContextMenu(null);
+                }}
+                onEditText={() => {
+                  setContextMenu(null);
+                  editDrawingText(contextMenuDrawing);
+                }}
+                onClone={() => cloneDrawing(contextMenuDrawing)}
+                onCopy={() => {
+                  clipboardRef.current = JSON.parse(JSON.stringify(contextMenuDrawing));
+                  setContextMenu(null);
+                }}
+                onBringToFront={() => {
+                  reorderDrawing(contextMenuDrawing.id, true);
+                  setContextMenu(null);
+                }}
+                onSendToBack={() => {
+                  reorderDrawing(contextMenuDrawing.id, false);
+                  setContextMenu(null);
+                }}
+                onToggleLock={() => {
+                  toggleDrawingLock(contextMenuDrawing.id);
+                  setContextMenu(null);
+                }}
+                onDelete={() => {
+                  deleteDrawingById(contextMenuDrawing.id);
+                  setContextMenu(null);
+                }}
+              />
+            )}
+            {contextMenu && !contextMenu.drawingId && contextMenu.price != null && (
+              <ChartContextMenu
+                x={contextMenu.x}
+                y={contextMenu.y}
+                price={contextMenu.price}
+                quickLots={quickLots}
+                formatPrice={formatPrice}
+                onMarketOrder={side => {
+                  handlePlaceOrder({ side, type: 'market', lots: Number(quickLots) || 1, price: contextMenu.price });
+                  setContextMenu(null);
+                }}
+                onPlacePosition={type => {
+                  if (contextMenu.time != null && contextMenu.price != null) {
+                    commitDrawing({
+                      type,
+                      points: createDefaultRRPoints(type, { time: contextMenu.time, price: contextMenu.price }),
+                    });
+                  }
+                  setContextMenu(null);
+                }}
+                onOrderTicket={() => {
+                  setOrderPrefill({ side: 'buy', type: 'limit', price: formatPrice(contextMenu.price) });
+                  setOrderModalOpen(true);
+                  setContextMenu(null);
+                }}
+              />
             )}
 
-            {/* Top-Left Legend + Quick Buy/Sell + Deletable Volume Indicator Row */}
-            <div className="legend">
-              <div className="legend-card">
-                <div className="legend-title">
-                  <span>
-                    {instrument.toUpperCase()} · {timeframe.toUpperCase()}
-                  </span>
-                  <span className="legend-meta">{rangeLabel}</span>
-                </div>
-                <div className="ohlc-row">
-                  {legendBar ? (
-                    <>
-                      <span className="ohlc-time" style={{ color: '#9ba0ab' }}>
-                        {fmtUtc(legendBar.time)} UTC
-                      </span>
-                      <span>
-                        <span className="ohlc-label">O</span>{' '}
-                        <span className={barUp ? 'up' : 'down'}>{formatPrice(legendBar.open)}</span>
-                      </span>
-                      <span>
-                        <span className="ohlc-label">H</span>{' '}
-                        <span className={barUp ? 'up' : 'down'}>{formatPrice(legendBar.high)}</span>
-                      </span>
-                      <span>
-                        <span className="ohlc-label">L</span>{' '}
-                        <span className={barUp ? 'up' : 'down'}>{formatPrice(legendBar.low)}</span>
-                      </span>
-                      <span>
-                        <span className="ohlc-label">C</span>{' '}
-                        <span className={barUp ? 'up' : 'down'}>
-                          {formatPrice(legendBar.close)}{' '}
-                          <span className="ohlc-pct">
-                            ({barPctNum > 0 ? '+' : ''}
-                            {barPct}%)
-                          </span>
-                        </span>
-                      </span>
-                    </>
-                  ) : (
-                    <span>Loading OHLC...</span>
-                  )}
-                </div>
-              </div>
-
-              {/* Quick Buy / Sell Market Bar */}
-              <div className="tv-quick-trade">
-                <button
-                  type="button"
-                  className="tv-trade-btn sell"
-                  title="Instant Market Sell"
-                  onClick={() =>
-                    handlePlaceOrder({
-                      side: 'sell',
-                      type: 'market',
-                      lots: Number(quickLots) || 1,
-                    })
-                  }
-                >
-                  <span className="lbl">Sell Mkt</span>
-                  <span className="prc">{bidText}</span>
-                </button>
-                <input
-                  type="number"
-                  className="tv-lot-input"
-                  value={quickLots}
-                  min="0.01"
-                  step="0.1"
-                  onChange={e => setQuickLots(e.target.value)}
-                  title="Order Quantity (Lots)"
-                />
-                <button
-                  type="button"
-                  className="tv-trade-btn buy"
-                  title="Instant Market Buy"
-                  onClick={() =>
-                    handlePlaceOrder({
-                      side: 'buy',
-                      type: 'market',
-                      lots: Number(quickLots) || 1,
-                    })
-                  }
-                >
-                  <span className="lbl">Buy Mkt</span>
-                  <span className="prc">{buyText}</span>
-                </button>
-              </div>
-
-              {/* Deletable & Hideable Volume Indicator Row */}
-              {!volumeRemoved && (
-                <div className={`tv-indicator-row ${!volumeVisible ? 'hidden-ind' : ''}`}>
-                  <span className="tv-ind-name">Vol</span>
-                  <span
-                    className="tv-ind-val"
-                    style={{ color: barUp ? '#089981' : '#f23645' }}
-                  >
-                    {legendBar ? Number(legendBar.volume || 0).toLocaleString() : '-'}
-                  </span>
-                  <span className="tv-ind-actions">
-                    <button
-                      type="button"
-                      className="tv-ind-btn"
-                      title="Hide / Show Volume"
-                      onClick={() => setVolumeVisible(v => !v)}
-                    >
-                      {volumeVisible ? '👁' : '🚫'}
-                    </button>
-                    <button
-                      type="button"
-                      className="tv-ind-btn del"
-                      title="Remove Volume Indicator"
-                      onClick={() => setVolumeRemoved(true)}
-                    >
-                      ✕
-                    </button>
-                  </span>
-                </div>
-              )}
-            </div>
+            <ChartLegend
+              instrument={instrument}
+              timeframe={timeframe}
+              rangeLabel={rangeLabel}
+              bar={legendBar}
+              barTimeText={legendBar ? fmtUtc(legendBar.time) : ''}
+              formatPrice={formatPrice}
+              bidText={bidText}
+              askText={buyText}
+              quickLots={quickLots}
+              onQuickLotsChange={setQuickLots}
+              onMarketOrder={side => handlePlaceOrder({ side, type: 'market', lots: Number(quickLots) || 1 })}
+              volumeRemoved={volumeRemoved}
+              volumeVisible={volumeVisible}
+              onToggleVolume={() => setVolumeVisible(v => !v)}
+              onRemoveVolume={() => setVolumeRemoved(true)}
+            />
 
             {hintText && <div id="draw-hint">{hintText}</div>}
 
-            {/* TradingView Bottom-Right Scale & Free Pan Controls */}
-            <div className="chart-scale-controls">
-              <button
-                type="button"
-                className={`scale-pill-btn ${autoScale ? 'active' : ''}`}
-                title="Toggle Auto Price Scale (When OFF, you can drag the chart UP and DOWN freely)"
-                onClick={() => {
-                  const next = !autoScale;
-                  setAutoScale(next);
-                  chartRef.current?.priceScale('right').applyOptions({ autoScale: next });
-                  drawAll();
-                }}
-              >
-                A {autoScale ? 'Auto' : 'Free 2D'}
-              </button>
-              <button
-                type="button"
-                className="scale-pill-btn"
-                title="Center on Latest Bar & Auto-Fit Price"
-                onClick={() => {
-                  setAutoScale(true);
-                  chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
-                  chartRef.current?.timeScale().scrollToRealTime();
-                  drawAll();
-                }}
-              >
-                ⟳ Reset View
-              </button>
-            </div>
+            <ScaleControls
+              autoScale={autoScale}
+              onToggleAutoScale={() => {
+                const next = !autoScale;
+                setAutoScale(next);
+                chartRef.current?.priceScale('right').applyOptions({ autoScale: next });
+                drawAll();
+              }}
+              onResetView={() => {
+                setAutoScale(true);
+                chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
+                chartRef.current?.timeScale().scrollToRealTime();
+                drawAll();
+              }}
+            />
 
             {loading && <div id="loading-overlay">Loading visible bars...</div>}
             <div id="chart" ref={chartContainerRef} />
 
-            {/* Interactive Drawing Overlay — 1-click R:R placement + Drag/Click-Click 2-point tools */}
-            <div
-              id="draw-overlay"
-              ref={drawOverlayRef}
-              className={!isCursorMode ? 'armed' : ''}
-              onPointerDown={e => {
-                if (e.button !== 0 || isCursorMode) return;
-                const tool = activeToolRef.current;
-                const mode = TOOL_SPECS[tool]?.create;
-                const freehand = mode === 'free';
-                const pt = eventPoint(e, !freehand, !freehand);
-                if (!pt) return;
-                const newDraft = (points: DrawingPoint[]): DrawingItem => ({
-                  id: 'draft',
-                  type: tool,
-                  color: defaultColorRef.current,
-                  width: defaultWidthRef.current,
-                  dash: defaultDashRef.current,
-                  fillOpacity: defaultFillOpacityRef.current,
-                  points,
-                });
-
-                // Long / Short position: one click places a 2:1 box
-                if (mode === 'rr') {
-                  commitDrawing({
-                    type: tool,
-                    points: createDefaultRRPoints(tool as 'longpos' | 'shortpos', pt),
-                  });
-                  return;
-                }
-
-                if (freehand) {
-                  brushingRef.current = true;
-                  draftRef.current = newDraft([pt]);
-                  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                  drawAll();
-                  return;
-                }
-
-                const draft = draftRef.current;
-                if (mode === 'two') {
-                  if (!draft) {
-                    // Click-click, or press-drag-release
-                    draftRef.current = newDraft([pt, { ...pt }]);
-                    draftStartPxRef.current = { x: pt.x ?? 0, y: pt.y ?? 0 };
-                    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                    setDrawingsTick(t => t + 1);
-                    drawAll();
-                  } else {
-                    draft.points[1] = pt;
-                    draftRef.current = null;
-                    draftStartPxRef.current = null;
-                    commitDrawing(draft);
-                  }
-                  return;
-                }
-
-                if (mode === 'three') {
-                  if (!draft) {
-                    draftRef.current = newDraft([pt, { ...pt }]);
-                    draftStartPxRef.current = { x: pt.x ?? 0, y: pt.y ?? 0 };
-                    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                  } else if (draft.points.length === 2) {
-                    draft.points[1] = pt;
-                    draft.points.push({ ...pt });
-                    draftStartPxRef.current = null;
-                  } else {
-                    draft.points[2] = pt;
-                    draftRef.current = null;
-                    draftStartPxRef.current = null;
-                    commitDrawing(draft);
-                    return;
-                  }
-                  setDrawingsTick(t => t + 1);
-                  drawAll();
-                  return;
-                }
-
-                if (mode === 'multi') {
-                  if (!draft) {
-                    draftRef.current = newDraft([pt, { ...pt }]);
-                  } else {
-                    // Double-click, or a click back on the last point, finishes the path
-                    const placed = draft.points[draft.points.length - 2];
-                    const px = placed ? xForTime(placed.time) : null;
-                    const py = placed ? yForPrice(placed.price) : null;
-                    const onLast =
-                      px != null &&
-                      py != null &&
-                      Math.hypot((pt.x ?? 0) - px, (pt.y ?? 0) - py) <= touchSlop(6);
-                    if (e.detail >= 2 || onLast) {
-                      finishMultiDraft();
-                      return;
-                    }
-                    draft.points[draft.points.length - 1] = pt;
-                    draft.points.push({ ...pt });
-                  }
-                  setDrawingsTick(t => t + 1);
-                  drawAll();
-                }
-              }}
-              onPointerMove={e => {
-                const draft = draftRef.current;
-                const freehand = brushingRef.current;
-                const pt = eventPoint(e, !freehand, !freehand);
-                hoverRef.current = pt;
-                if (freehand && draft && pt) {
-                  const last = draft.points[draft.points.length - 1];
-                  if (
-                    last.x != null &&
-                    last.y != null &&
-                    pt.x != null &&
-                    pt.y != null &&
-                    Math.hypot(pt.x - last.x, pt.y - last.y) > 2
-                  ) {
-                    draft.points.push(pt);
-                  }
-                } else if (draft && pt) {
-                  // The last point of every draft follows the pointer
-                  draft.points[draft.points.length - 1] = pt;
-                }
-                drawAll();
-              }}
-              onPointerUp={e => {
-                const draft = draftRef.current;
-                if (brushingRef.current && draft) {
-                  brushingRef.current = false;
-                  draftRef.current = null;
-                  if (draft.points.length > 1) commitDrawing(draft);
-                  else drawAll();
-                  return;
-                }
-
-                // Press-drag-release finishes a two-point tool or the first leg of a three-point tool
-                const mode = draft ? TOOL_SPECS[draft.type]?.create : undefined;
-                const start = draftStartPxRef.current;
-                if (!draft || !start || (mode !== 'two' && mode !== 'three')) return;
-                const pt = eventPoint(e);
-                draftStartPxRef.current = null;
-                if (!pt || pt.x == null || pt.y == null) return;
-                if (Math.hypot(pt.x - start.x, pt.y - start.y) <= 6) return; // a plain click
-                if (mode === 'two') {
-                  draft.points[1] = pt;
-                  draftRef.current = null;
-                  commitDrawing(draft);
-                } else if (draft.points.length === 2) {
-                  draft.points[1] = pt;
-                  draft.points.push({ ...pt });
-                  drawAll();
-                }
-              }}
-              onClick={e => {
-                if ((e.target as HTMLElement).tagName === 'INPUT' || isCursorMode) return;
-                const tool = activeToolRef.current;
-                const mode = TOOL_SPECS[tool]?.create;
-                if (mode !== 'one' && mode !== 'text') return;
-                const pt = eventPoint(e);
-                if (!pt) return;
-
-                if (mode === 'one') {
-                  commitDrawing({ type: tool, points: [pt] });
-                  return;
-                }
-
-                // Text / callout: type the note right on the chart
-                const proj = getProjector();
-                const box =
-                  tool === 'callout' && proj && pt.x != null && pt.y != null
-                    ? proj.toPoint(pt.x + 40, pt.y - 50)
-                    : null;
-                const bx = box ? xForTime(box.time) : null;
-                const by = box ? yForPrice(box.price) : null;
-                openTextEditor(
-                  bx ?? pt.x ?? 0,
-                  (by ?? pt.y ?? 0) - (box ? 24 : 10),
-                  '',
-                  text => {
-                    if (text) {
-                      commitDrawing({ type: tool, points: box ? [pt, box] : [pt], text });
-                    } else if (!stayInDrawingModeRef.current) {
-                      selectTool('cursor');
-                    }
-                  }
-                );
-              }}
-            >
-              <canvas id="draw-canvas" ref={drawCanvasRef} />
-            </div>
+            <DrawingOverlay
+              armed={!isCursorMode}
+              api={creationApi}
+              overlayRef={drawOverlayRef}
+              canvasRef={drawCanvasRef}
+            />
           </div>
 
-          {/* Bar Replay Controls */}
-          {replayMode !== 'off' && (
-            <div id="replay-bar">
-              <span id="replay-status">{replayStatus}</span>
-              <button
-                type="button"
-                disabled={replayMode === 'pick'}
-                title="Jump back to picked start bar"
-                onClick={() => {
-                  replayRef.current.mode = 'pause';
-                  setReplayMode('pause');
+          <ReplayBar
+            mode={replayMode}
+            status={replayStatus}
+            speed={replaySpeed}
+            onJumpToStart={() => {
+              replayRef.current.mode = 'pause';
+              setReplayMode('pause');
+              showReplayIndex(replayRef.current.origin || 0, true, true);
+            }}
+            onStepBack={() => {
+              replayRef.current.mode = 'pause';
+              setReplayMode('pause');
+              showReplayIndex(replayRef.current.index - 1, false, true);
+            }}
+            onPlayPause={() => {
+              if (replayMode === 'play') {
+                replayRef.current.mode = 'pause';
+                setReplayMode('pause');
+              } else {
+                if (replayRef.current.source && replayRef.current.index >= replayRef.current.source.length - 1) {
                   showReplayIndex(replayRef.current.origin || 0, true, true);
-                }}
-              >
-                |&lt;
-              </button>
-              <button
-                type="button"
-                disabled={replayMode === 'pick'}
-                title="Step 1 bar back"
-                onClick={() => {
-                  replayRef.current.mode = 'pause';
-                  setReplayMode('pause');
-                  showReplayIndex(replayRef.current.index - 1, false, true);
-                }}
-              >
-                &lt;
-              </button>
-              <button
-                type="button"
-                id="replay-play"
-                disabled={replayMode === 'pick'}
-                onClick={() => {
-                  if (replayMode === 'play') {
-                    replayRef.current.mode = 'pause';
-                    setReplayMode('pause');
-                  } else {
-                    if (
-                      replayRef.current.source &&
-                      replayRef.current.index >= replayRef.current.source.length - 1
-                    ) {
-                      showReplayIndex(replayRef.current.origin || 0, true, true);
-                    }
-                    replayRef.current.mode = 'play';
-                    setReplayMode('play');
-                  }
-                }}
-              >
-                {replayMode === 'play' ? 'Pause' : 'Play'}
-              </button>
-              <button
-                type="button"
-                disabled={replayMode === 'pick'}
-                title="Step 1 bar forward"
-                onClick={() => {
-                  replayRef.current.mode = 'pause';
-                  setReplayMode('pause');
-                  showReplayIndex(replayRef.current.index + 1, false, true);
-                }}
-              >
-                &gt;
-              </button>
-              <button
-                type="button"
-                disabled={replayMode === 'pick'}
-                title="Center view on current replay bar"
-                onClick={() => {
-                  chartRef.current?.timeScale().scrollToRealTime();
-                  drawAll();
-                }}
-              >
-                Center Bar
-              </button>
-              <select
-                value={replaySpeed}
-                onChange={e => setReplaySpeed(Number(e.target.value))}
-                title="Replay speed"
-              >
-                <option value={800}>0.5×</option>
-                <option value={400}>1×</option>
-                <option value={200}>2×</option>
-                <option value={80}>5×</option>
-                <option value={30}>10×</option>
-              </select>
-              <button type="button" onClick={exitReplay}>
-                Exit replay
-              </button>
-            </div>
-          )}
+                }
+                replayRef.current.mode = 'play';
+                setReplayMode('play');
+              }
+            }}
+            onStepForward={() => {
+              replayRef.current.mode = 'pause';
+              setReplayMode('pause');
+              showReplayIndex(replayRef.current.index + 1, false, true);
+            }}
+            onCenter={() => {
+              chartRef.current?.timeScale().scrollToRealTime();
+              drawAll();
+            }}
+            onSpeedChange={setReplaySpeed}
+            onExit={exitReplay}
+          />
 
           {/* Paper Trading Dock */}
           <PaperTradingDock
@@ -4367,6 +3945,13 @@ export default function TradingTerminal() {
         onClose={() => setPositionModal(null)}
         onUpdateTpSl={updatePositionTpSl}
         onClosePosition={(posId, reason, lots) => handleClosePosition(posId, reason, lots)}
+      />
+
+      <DrawingSettingsDialog
+        drawing={settingsDrawing}
+        precision={precision}
+        onApply={patch => settingsId && applyDrawingSettings(settingsId, patch)}
+        onClose={() => setSettingsId(null)}
       />
 
       <OrderTicketModal

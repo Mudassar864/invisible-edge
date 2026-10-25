@@ -65,6 +65,8 @@ export interface DrawingItem {
   width?: number;
   dash?: 'solid' | 'dashed' | 'dotted';
   fillOpacity?: number;
+  /** text size in px for text / callout */
+  fontSize?: number;
   locked?: boolean;
   preview?: boolean;
 }

@@ -27,6 +27,10 @@ export interface Projector {
   formatPrice: (p: number) => string;
   barSeconds: number;
   isDark: boolean;
+  /** smallest price step (one tick) */
+  minMove?: number;
+  /** traded volume of the bars between two times */
+  volumeBetween?: (t1: number, t2: number) => number | null;
 }
 
 export type BoxCode = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';

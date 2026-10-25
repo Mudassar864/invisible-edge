@@ -51,10 +51,20 @@ export function rayEnd(a: XY, b: XY, w: number, h: number): XY {
 }
 
 export const fmtDuration = (sec: number) => {
-  const s = Math.abs(sec);
-  if (s >= 86400) return `${(s / 86400).toFixed(s % 86400 ? 1 : 0)}d`;
-  if (s >= 3600) return `${(s / 3600).toFixed(s % 3600 ? 1 : 0)}h`;
-  return `${Math.round(s / 60)}m`;
+  const s = Math.abs(Math.round(sec));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d) return h ? `${d}d ${h}h` : `${d}d`;
+  if (h) return m ? `${h}h ${m}m` : `${h}h`;
+  return `${m}m`;
+};
+
+/** 1234 -> 1.23K, 4500000 -> 4.5M */
+export const fmtVolume = (v: number) => {
+  const units: [number, string][] = [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']];
+  for (const [n, u] of units) if (v >= n) return `${Number((v / n).toFixed(2))}${u}`;
+  return String(Number(v.toFixed(2)));
 };
 
 const signed = (v: string, n: number) => `${n >= 0 ? '+' : ''}${v}`;
@@ -521,30 +531,27 @@ export function layoutDrawing(d: DrawingItem, p: Projector, preview = false): La
       break;
     }
     case 'measure':
+    case 'datepricerange':
     case 'daterange':
     case 'pricerange': {
       if (!ok(a) || !ok(b)) break;
+      // TradingView's measurers: blue when price rose, red when it fell
       const up = b.price >= a.price;
-      const col = d.type === 'measure' ? (up ? '#2962ff' : '#f23645') : color;
+      const col = d.type === 'daterange' ? color : up ? (d.type === 'measure' ? '#2962ff' : color) : '#f23645';
       const x = Math.min(a.x, b.x);
       const y = Math.min(a.y, b.y);
       const w = Math.abs(b.x - a.x);
       const h = Math.abs(b.y - a.y);
       const midX = x + w / 2;
       const midY = y + h / 2;
-      prims.push({ k: 'rect', x, y, w, h, fill: d.type === 'measure' ? 0.16 : fill, fillColor: col, stroke: false });
-      const delta = b.price - a.price;
-      const pct = a.price ? (delta / a.price) * 100 : 0;
-      const la = p.logical(a.time);
-      const lb = p.logical(b.time);
-      const bars = la != null && lb != null ? Math.round(lb - la) : 0;
-      const priceText = `${signed(p.formatPrice(delta), delta)} (${signed(pct.toFixed(2), pct)}%)`;
-      const timeText = `${bars} bars, ${fmtDuration(b.time - a.time)}`;
-      if (d.type !== 'daterange') {
+      const showPrice = d.type !== 'daterange';
+      const showTime = d.type !== 'pricerange';
+      prims.push({ k: 'rect', x, y, w, h, fill: d.type === 'measure' ? 0.2 : fill, fillColor: col, stroke: false });
+      if (showPrice) {
         prims.push({ k: 'seg', x1: midX, y1: a.y, x2: midX, y2: b.y, color: col, width: 1 });
         prims.push({ k: 'arrow', x: midX, y: b.y, fromX: midX, fromY: a.y, size: 7 });
       }
-      if (d.type !== 'pricerange') {
+      if (showTime) {
         prims.push({ k: 'seg', x1: a.x, y1: midY, x2: b.x, y2: midY, color: col, width: 1 });
         prims.push({ k: 'arrow', x: b.x, y: midY, fromX: a.x, fromY: midY, size: 7 });
       }
@@ -556,9 +563,41 @@ export function layoutDrawing(d: DrawingItem, p: Projector, preview = false): La
         prims.push({ k: 'seg', x1: x, y1: a.y, x2: x + w, y2: a.y, color: col, width: 1 });
         prims.push({ k: 'seg', x1: x, y1: b.y, x2: x + w, y2: b.y, color: col, width: 1 });
       }
-      const text = d.type === 'measure' ? `${priceText}\n${timeText}` : d.type === 'daterange' ? timeText : priceText;
-      const below = d.type === 'measure' ? !up : true;
-      prims.push({ k: 'label', x: midX, y: below ? y + h + 8 : y - (text.includes('\n') ? 38 : 24), anchor: 'center', text, bg: col, fg: '#fff' });
+
+      // Label lines exactly as TradingView: "−3.290 (−0.08%) −3,290" / "45 bars, 45m" / "Vol 1.23K"
+      const delta = b.price - a.price;
+      const pct = a.price ? (delta / a.price) * 100 : 0;
+      const ticks = p.minMove ? Math.round(delta / p.minMove) : null;
+      const la = p.logical(a.time);
+      const lb = p.logical(b.time);
+      const bars = la != null && lb != null ? Math.round(lb - la) : 0;
+      const lines: string[] = [];
+      if (showPrice) {
+        lines.push(
+          `${signed(p.formatPrice(Math.abs(delta)), delta).replace(/^\+?/, delta < 0 ? '−' : '')} (${signed(Math.abs(pct).toFixed(2), pct).replace(/^\+?/, pct < 0 ? '−' : '')}%)` +
+            (ticks != null ? ` ${ticks < 0 ? '−' : ''}${Math.abs(ticks).toLocaleString('en-US')}` : '')
+        );
+      }
+      if (showTime) {
+        lines.push(`${bars < 0 ? '−' : ''}${Math.abs(bars)} bars, ${b.time < a.time ? '−' : ''}${fmtDuration(b.time - a.time)}`);
+        const vol = p.volumeBetween?.(a.time, b.time);
+        if (vol != null && vol > 0) lines.push(`Vol ${fmtVolume(vol)}`);
+      }
+      const text = lines.join('\n');
+      const lineCount = lines.length;
+      // Under the box when the move went down (or for a date range), above it otherwise
+      const below = d.type === 'daterange' ? true : !up;
+      const labelH = lineCount * 16 + 4;
+      prims.push({
+        k: 'label',
+        x: midX,
+        y: below ? y + h + 6 : y - labelH - 6,
+        anchor: 'center',
+        text,
+        bg: col,
+        fg: '#fff',
+        pad: 8,
+      });
       pointHandles(2);
       break;
     }

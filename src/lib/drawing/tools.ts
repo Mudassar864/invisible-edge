@@ -84,7 +84,9 @@ export const TOOL_DEFS: Record<string, ToolDef> = {
   shortpos: { label: 'Short Position', group: 'positions', create: 'rr', key: { code: 'KeyS', alt: true, shift: true }, svg: I('<rect x="5" y="5" width="18" height="8" fill="rgba(242,54,69,0.3)" stroke="none"/><rect x="5" y="13" width="18" height="9" fill="rgba(8,153,129,0.3)" stroke="none"/><path d="M4 13h20"/>') },
   daterange: { label: 'Date Range', group: 'positions', create: 'n', count: 2, fill: true, defaultColor: '#2962ff', svg: I('<path d="M5 5v18M23 5v18M8 14h12M17 11l3 3-3 3"/>') },
   pricerange: { label: 'Price Range', group: 'positions', create: 'n', count: 2, fill: true, defaultColor: '#2962ff', svg: I('<path d="M5 5h18M5 23h18M14 8v12M11 17l3 3 3-3"/>') },
-  measure: { label: 'Date and Price Range', group: 'positions', create: 'n', count: 2, fill: true, svg: I('<rect x="5" y="6" width="18" height="16" rx="1"/><path d="M14 9v10M9 14h10M11.5 11.5L14 9l2.5 2.5M16.5 11.5L19 14l-2.5 2.5"/>') },
+  datepricerange: { label: 'Date and Price Range', group: 'positions', create: 'n', count: 2, fill: true, svg: I('<rect x="5" y="6" width="18" height="16" rx="1"/><path d="M14 9v10M9 14h10M11.5 11.5L14 9l2.5 2.5M16.5 11.5L19 14l-2.5 2.5"/>') },
+  /** the ruler: a temporary date & price measurement that the next click clears (not saved) */
+  measure: { label: 'Measure', group: 'positions', create: 'n', count: 2, svg: I('<rect x="5" y="6" width="18" height="16" rx="1"/><path d="M14 9v10M9 14h10M11.5 11.5L14 9l2.5 2.5M16.5 11.5L19 14l-2.5 2.5"/>') },
 
   // Brushes, arrows, shapes
   brush: { label: 'Brush', group: 'shapes', create: 'free', key: { code: 'KeyB', alt: true, shift: true }, svg: I('<path d="M19 4l5 5-9 9-5 1 1-5z"/><path d="M5 20c2-2 4-1.5 5 .2.8 1.5-.5 3.6-3 3.6-2 0-3-1.5-2-3.8z"/>') },
@@ -148,7 +150,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     defaultTool: 'longpos',
     sections: [
       { title: 'Forecasting', items: ['longpos', 'shortpos'] },
-      { title: 'Measurers', items: ['daterange', 'pricerange', 'measure'] },
+      { title: 'Measurers', items: ['daterange', 'pricerange', 'datepricerange'] },
     ],
   },
   shapes: {

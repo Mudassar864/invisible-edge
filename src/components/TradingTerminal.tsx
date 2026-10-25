@@ -411,6 +411,10 @@ export default function TradingTerminal() {
   const hoverRef = useRef<DrawingPoint | null>(null);
   /** drawing under the pointer and the anchor under it (anchors show on hover, like TradingView) */
   const hoverDrawRef = useRef<{ id: string; role: HandleRole | null } | null>(null);
+  /** TradingView's measure (Shift+click / ruler): shown until the next click, never saved */
+  const measureRef = useRef<DrawingItem | null>(null);
+  /** last press on a drawing, to spot double-clicks (pointer events carry no click count) */
+  const lastPressRef = useRef<{ id: string; at: number; x: number; y: number } | null>(null);
   /** text drawing being typed into on the chart (its own text is hidden meanwhile) */
   const editingTextIdRef = useRef<string | null>(null);
   const lastTextEditEndRef = useRef(0);
@@ -800,8 +804,22 @@ export default function TradingTerminal() {
       formatPrice: (v: number) => formatPrice(v),
       barSeconds: TIMEFRAME_SECONDS[timeframeRef.current] || 60,
       isDark: themeRef.current === 'dark',
+      minMove: PRECISION_MAP[instrumentRef.current]?.minMove,
+      volumeBetween: (t1: number, t2: number) => {
+        const lo = Math.min(t1, t2);
+        const hi = Math.max(t1, t2);
+        let sum = 0;
+        let any = false;
+        for (const bar of activeBars()) {
+          if (bar.time < lo) continue;
+          if (bar.time > hi) break;
+          sum += bar.volume || 0;
+          any = true;
+        }
+        return any ? sum : null;
+      },
     };
-  }, [formatPrice, logicalForTime, paneSize, timeForLogical, xForTime, yForPrice]);
+  }, [activeBars, formatPrice, logicalForTime, paneSize, timeForLogical, xForTime, yForPrice]);
 
   // Computes exact screen geometry and 4 dedicated handles for Long/Short R:R Position boxes
   const getRRGeometry = useCallback(
@@ -1349,6 +1367,7 @@ export default function TradingTerminal() {
       for (const d of drawingsRef.current) {
         renderOne(d, d.id === selectedIdRef.current, hoverDrawRef.current?.id === d.id);
       }
+      if (measureRef.current) renderOne(measureRef.current, false);
       if (draftRef.current) {
         const draft = draftRef.current;
         renderOne(
@@ -1940,9 +1959,15 @@ export default function TradingTerminal() {
 
     undoStackRef.current = [];
     draftRef.current = null;
+    measureRef.current = null;
     try {
       const raw = JSON.parse(storage.get('chart-drawings:' + instrument) || '[]');
-      drawingsRef.current = Array.isArray(raw) ? raw.filter(d => d && Array.isArray(d.points)) : [];
+      drawingsRef.current = Array.isArray(raw)
+        ? raw
+            .filter(d => d && Array.isArray(d.points))
+            // Saved 'measure' boxes are now the Date and Price Range drawing
+            .map(d => (d.type === 'measure' ? { ...d, type: 'datepricerange' } : d))
+        : [];
     } catch {
       drawingsRef.current = [];
     }
@@ -2268,6 +2293,16 @@ export default function TradingTerminal() {
 
   const commitDrawing = useCallback(
     (partial: Partial<DrawingItem> & { type: string; points: DrawingPoint[] }) => {
+      if (partial.type === 'measure') {
+        measureRef.current = {
+          id: 'measure',
+          type: 'measure',
+          points: partial.points.map(p => ({ time: p.time, price: p.price })),
+        };
+        draftRef.current = null;
+        selectTool('cursor');
+        return;
+      }
       snapshot();
       const pts = partial.points.map(p => ({ time: p.time, price: p.price }));
       const inst = instrumentRef.current;
@@ -2476,7 +2511,15 @@ export default function TradingTerminal() {
         }
       });
       field.addEventListener('pointerdown', ev => ev.stopPropagation());
-      field.addEventListener('blur', () => finish(false, true));
+      const openedAt = Date.now();
+      field.addEventListener('blur', () => {
+        if (Date.now() - openedAt < 300) {
+          // Focus jumped away while the opening click finished: take it back
+          setTimeout(() => field.isConnected && field.focus(), 0);
+          return;
+        }
+        finish(false, true);
+      });
       // A press anywhere else finishes too (also when the window had no keyboard focus)
       function onPressAway(ev: PointerEvent) {
         if (ev.target !== field) finish(false, true);
@@ -2996,6 +3039,10 @@ export default function TradingTerminal() {
         deleteSelected();
       }
       if (e.key === 'Escape') {
+        if (measureRef.current) {
+          measureRef.current = null;
+          drawAll();
+        }
         setOrderModalOpen(false);
         setContextMenu(null);
         selectedTradeRef.current = null;
@@ -3663,6 +3710,14 @@ export default function TradingTerminal() {
               }
 
               setContextMenu(null);
+              if (measureRef.current && !draftRef.current) {
+                measureRef.current = null;
+                e.preventDefault();
+                e.stopPropagation();
+                lastTextEditEndRef.current = Date.now(); // the click must not place a note either
+                drawAll();
+                return;
+              }
               if (e.button !== 0 || replayMode === 'pick') return;
               const container = chartContainerRef.current;
               if (!container) return;
@@ -3751,9 +3806,19 @@ export default function TradingTerminal() {
 
               setSelectedId(hit.id);
               selectedIdRef.current = hit.id;
-              if (e.detail >= 2 && TOOL_DEFS[hit.type]?.text && !drawingsLockedRef.current) {
+              const prevPress = lastPressRef.current;
+              const now = Date.now();
+              const isDouble =
+                !!prevPress &&
+                prevPress.id === hit.id &&
+                now - prevPress.at < 450 &&
+                Math.hypot(x - prevPress.x, y - prevPress.y) < 8;
+              lastPressRef.current = isDouble ? null : { id: hit.id, at: now, x, y };
+              if ((isDouble || e.detail >= 2) && TOOL_DEFS[hit.type]?.text && !drawingsLockedRef.current) {
+                const note = hit;
                 drawAll();
-                editDrawingText(hit);
+                // Open after the browser's own mouse-down focus change, or it would blur the field at once
+                setTimeout(() => editDrawingText(note), 0);
                 return;
               }
               if (drawingsLockedRef.current || hit.locked) {

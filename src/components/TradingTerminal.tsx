@@ -306,8 +306,6 @@ export default function TradingTerminal() {
 
   const [loading, setLoading] = useState(true);
   const [liveOnline, setLiveOnline] = useState(true);
-  // Bumped to reload candles when the live feed reports a gap it can't backfill
-  const [liveReloadKey, setLiveReloadKey] = useState(0);
   const lastLiveReloadRef = useRef(0);
   const [bidPrice, setBidPrice] = useState<number | null>(null);
   const [askPrice, setAskPrice] = useState<number | null>(null);
@@ -2133,6 +2131,47 @@ export default function TradingTerminal() {
           if (!stopped) timer = setTimeout(poll, ms);
         };
 
+        /** Re-reads the newest bars and splices them onto the loaded ones, keeping the view */
+        const backfillLatest = async () => {
+          try {
+            const qs = new URLSearchParams({ instrument, timeframe, limit: String(PAGE) });
+            const res = await fetch('/api/candles?' + qs, { cache: 'no-store', signal: controller.signal });
+            const fresh = await res.json();
+            if (stopped || gen !== loadGenRef.current || !res.ok || fresh.error) return;
+            const bars = (fresh.candles || []) as Candle[];
+            if (!bars.length) return;
+            const from = bars[0].time;
+            const list = candlesRef.current;
+            let keep = list.length;
+            while (keep > 0 && list[keep - 1].time >= from) keep--;
+            candlesRef.current = list.slice(0, keep).concat(bars);
+            if (typeof fresh.liveFrom === 'number' && Number.isFinite(fresh.liveFrom)) {
+              lastTickMs = fresh.liveFrom - 1;
+            }
+            // In Bar Replay the chart shows the replay's own bars: leave them alone
+            const live = replayRef.current.mode === 'off' || replayRef.current.mode === 'pick';
+            const chart = chartRef.current;
+            const cs = candleSeriesRef.current;
+            if (!live || !chart || !cs) return;
+            const ts = chart.timeScale();
+            const range = ts.getVisibleLogicalRange();
+            const atLatest = !range || range.to >= list.length - 2;
+            adjustingRangeRef.current = true;
+            cs.setData(candlesRef.current.map(b => ({ ...b, time: b.time as Time })));
+            // Existing bars keep their indices, so the same range shows the same candles
+            if (range) ts.setVisibleLogicalRange(range);
+            if (atLatest) ts.scrollToRealTime();
+            adjustingRangeRef.current = false;
+            const last = candlesRef.current[candlesRef.current.length - 1];
+            latestBarRef.current = last;
+            if (!isHoveringCrosshairRef.current) setLegendBar(last);
+            syncTradeMarkers();
+            drawAll();
+          } catch {
+            // the next gap report retries
+          }
+        };
+
         const poll = async () => {
           if (stopped) return;
           if (document.visibilityState === 'hidden') {
@@ -2149,11 +2188,14 @@ export default function TradingTerminal() {
             failures = 0;
             setLiveOnline(true);
 
-            // Ticks were skipped (e.g. the tab slept for minutes): reload candles so no bar is wrong.
-            // Rate-limited so a quiet or lagging feed can't cause a reload loop.
+            // Ticks were skipped (e.g. the tab slept for minutes): patch just the newest bars in
+            // place. Never reload the chart: that threw away history the user had scrolled back
+            // to, cancelled drawings in progress and pulled Bar Replay back to the latest bars.
+            // Rate-limited so a quiet or lagging feed can't cause a loop.
             if (data.gap && data.ticks?.length && Date.now() - lastLiveReloadRef.current > 60_000) {
               lastLiveReloadRef.current = Date.now();
-              setLiveReloadKey(k => k + 1);
+              await backfillLatest();
+              schedule(1000);
               return;
             }
 
@@ -2226,12 +2268,12 @@ export default function TradingTerminal() {
     mounted,
     instrument,
     timeframe,
-    liveReloadKey,
     applySeries,
     drawAll,
     evaluatePaperOrdersAndStops,
     paneSize,
     showReplayIndex,
+    syncTradeMarkers,
     updateViewLabel,
   ]);
 
@@ -3111,7 +3153,14 @@ export default function TradingTerminal() {
     setReplayMode('pick');
     setReplayStatus('Click a bar on the chart to start replay');
     selectTool('cursor');
-    chartRef.current?.timeScale().applyOptions({ rightOffset: 14 });
+    // Keep the bars being looked at: changing rightOffset alone scrolls to the latest bar,
+    // which threw a backtest in old history (e.g. 2023) back to the present
+    const ts = chartRef.current?.timeScale();
+    const range = ts?.getVisibleLogicalRange();
+    adjustingRangeRef.current = true;
+    ts?.applyOptions({ rightOffset: 14 });
+    if (range) ts?.setVisibleLogicalRange(range);
+    adjustingRangeRef.current = false;
     updateViewLabel();
   }, [selectTool, updateViewLabel]);
 

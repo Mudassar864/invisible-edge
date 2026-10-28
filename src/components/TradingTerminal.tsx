@@ -3123,18 +3123,23 @@ export default function TradingTerminal() {
     r.partialIndex = -1;
     r.originTime = null;
     setReplayMode('off');
-    chartRef.current?.timeScale().applyOptions({ rightOffset: 8 });
+    // Stay where the replay was: the replay bars are the loaded bars up to the replay point,
+    // so they keep their positions and the same range shows the same candles
+    const ts = chartRef.current?.timeScale();
+    const range = ts?.getVisibleLogicalRange();
+    adjustingRangeRef.current = true;
+    ts?.applyOptions({ rightOffset: 8 });
     if (candlesRef.current.length) {
-      adjustingRangeRef.current = true;
       applySeries(candlesRef.current);
-      const total = candlesRef.current.length;
-      const visibleBars = Math.min(120, Math.max(40, Math.floor((paneSize().w || 900) / 8)));
-      chartRef.current?.timeScale().setVisibleLogicalRange({
-        from: Math.max(0, total - visibleBars),
-        to: total + 6,
-      });
-      adjustingRangeRef.current = false;
+      if (range) {
+        ts?.setVisibleLogicalRange(range);
+      } else {
+        const total = candlesRef.current.length;
+        const visibleBars = Math.min(120, Math.max(40, Math.floor((paneSize().w || 900) / 8)));
+        ts?.setVisibleLogicalRange({ from: Math.max(0, total - visibleBars), to: total + 6 });
+      }
     }
+    adjustingRangeRef.current = false;
     updateViewLabel();
     drawAll();
   }, [applySeries, drawAll, paneSize, updateViewLabel]);

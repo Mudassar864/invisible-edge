@@ -55,6 +55,14 @@ import PaperTradingDock, { calcPositionPnl, fmtMoney } from './PaperTradingDock'
 import OrderTicketModal from './OrderTicketModal';
 import BalanceModal from './BalanceModal';
 import PositionModal from './PositionModal';
+import {
+  JOURNAL_MAX,
+  JOURNAL_STORAGE_KEY,
+  JournalTrade,
+  calcPips,
+  fromLegacyHistory,
+  parseJournal,
+} from '@/lib/tradeJournal';
 
 const PAGE = 500;
 const PAPER_STORAGE_KEY = 'tv_paper_trading_v1';
@@ -183,6 +191,7 @@ function sanitizePaper(raw: unknown): PaperAccountState | null {
   const validInst = (v: unknown) => typeof v === 'string' && !!PRECISION_MAP[v as InstrumentId];
   return {
     initialized: true,
+    accountId: typeof p.accountId === 'string' ? p.accountId : undefined,
     initialBalance: isNum(p.initialBalance) ? p.initialBalance : undefined,
     balance: p.balance,
     realizedPnl: isNum(p.realizedPnl) ? p.realizedPnl : 0,
@@ -331,6 +340,13 @@ export default function TradingTerminal() {
     orders: [],
     history: [],
   });
+  // Every closed trade ever taken, kept across balance resets
+  const [journal, setJournal] = useState<JournalTrade[]>([]);
+  const journalRef = useRef<JournalTrade[]>([]);
+  // Draw closed trades from the journal on the chart
+  const [showTradeHistory, setShowTradeHistory] = useState(true);
+  const showTradeHistoryRef = useRef(true);
+  const drawAllRef = useRef<(() => void) | null>(null);
   const [balanceModalOpen, setBalanceModalOpen] = useState(false);
   const [isFirstTimeVisitor, setIsFirstTimeVisitor] = useState(false);
 
@@ -507,7 +523,22 @@ export default function TradingTerminal() {
     document.documentElement.setAttribute('data-theme', savedTheme);
 
     try {
-      const rawPaper = sanitizePaper(JSON.parse(storage.get(PAPER_STORAGE_KEY) || 'null'));
+      let rawPaper = sanitizePaper(JSON.parse(storage.get(PAPER_STORAGE_KEY) || 'null'));
+      if (rawPaper && !rawPaper.accountId) {
+        rawPaper = { ...rawPaper, accountId: newId('acct') };
+        storage.set(PAPER_STORAGE_KEY, JSON.stringify(rawPaper));
+      }
+      let savedJournal = parseJournal(storage.get(JOURNAL_STORAGE_KEY));
+      if (rawPaper && savedJournal.length === 0 && rawPaper.history.length > 0) {
+        // First run with the journal: keep the trades already in the account history
+        savedJournal = fromLegacyHistory(rawPaper.history, rawPaper.accountId!);
+        storage.set(JOURNAL_STORAGE_KEY, JSON.stringify(savedJournal));
+      }
+      journalRef.current = savedJournal;
+      setJournal(savedJournal);
+      const showHist = storage.get('tv_show_trade_history') !== 'false';
+      showTradeHistoryRef.current = showHist;
+      setShowTradeHistory(showHist);
       if (rawPaper) {
         setPaper(rawPaper);
         paperRef.current = rawPaper;
@@ -540,6 +571,61 @@ export default function TradingTerminal() {
     setPaper({ ...withInit });
     storage.set(PAPER_STORAGE_KEY, JSON.stringify(withInit));
   }, []);
+
+  /** Adds closed trades (newest first) to the persistent trade journal. */
+  const recordTrades = useCallback((trades: JournalTrade[]) => {
+    if (trades.length === 0) return;
+    const next = [...trades, ...journalRef.current].slice(0, JOURNAL_MAX);
+    journalRef.current = next;
+    setJournal(next);
+    storage.set(JOURNAL_STORAGE_KEY, JSON.stringify(next));
+    drawAllRef.current?.();
+  }, []);
+
+  const clearJournal = useCallback(() => {
+    journalRef.current = [];
+    setJournal([]);
+    storage.set(JOURNAL_STORAGE_KEY, '[]');
+    drawAllRef.current?.();
+  }, []);
+
+  const toggleTradeHistory = useCallback((show: boolean) => {
+    showTradeHistoryRef.current = show;
+    setShowTradeHistory(show);
+    storage.set('tv_show_trade_history', String(show));
+    drawAllRef.current?.();
+  }, []);
+
+  /** Journal row for a position (or part of one) closed at exitPrice. */
+  const journalRow = useCallback(
+    (
+      pos: PaperPosition,
+      exitPrice: number,
+      pnl: number,
+      reason: string,
+      closeTime: number,
+      closedAt: string
+    ): JournalTrade => ({
+      id: newId('trd'),
+      positionId: pos.id,
+      accountId: paperRef.current.accountId || 'legacy',
+      instrument: pos.instrument,
+      side: pos.side,
+      lots: pos.lots,
+      entryPrice: pos.entryPrice,
+      exitPrice,
+      tp: pos.tp,
+      sl: pos.sl,
+      pnl: Number(pnl.toFixed(2)),
+      pips: calcPips(pos.instrument, pos.side, pos.entryPrice, exitPrice),
+      reason,
+      openTime: pos.openTime,
+      closeTime,
+      closedAt,
+      mode: replayBar(replayRef.current) ? 'replay' : 'live',
+    }),
+    []
+  );
 
   // Simulation clock: the replay bar during Bar Replay, otherwise the live bar / wall clock
   const simClock = useCallback((): { time: number; label: string } => {
@@ -939,6 +1025,73 @@ export default function TradingTerminal() {
     ctx.beginPath();
     ctx.rect(0, 0, pane.w, pane.h);
     ctx.clip();
+
+    // 1a. Closed trades from the trade journal: dotted entry -> exit line, coloured by result
+    if (showTradeHistoryRef.current && journalRef.current.length) {
+      const histInst = instrumentRef.current;
+      const replayNow = replayBar(replayRef.current);
+      ctx.font = 'bold 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textBaseline = 'middle';
+      for (const t of journalRef.current) {
+        if (t.instrument !== histInst || !t.closeTime) continue;
+        // During Bar Replay don't show trades that close after the replay bar
+        if (replayNow && t.closeTime > replayNow.time) continue;
+        const xExit = xForTime(t.closeTime);
+        const yExit = yForPrice(t.exitPrice);
+        if (xExit == null || yExit == null) continue;
+        const xEntry = t.openTime ? xForTime(t.openTime) : null;
+        const yEntry = yForPrice(t.entryPrice);
+        const left = xEntry ?? xExit;
+        if (Math.max(left, xExit) < -20 || Math.min(left, xExit) > pane.w + 20) continue;
+
+        const win = t.pnl >= 0;
+        const col = win ? '#089981' : '#f23645';
+        const sideCol = t.side === 'buy' ? '#2962ff' : '#f7a21b';
+
+        if (xEntry != null && yEntry != null) {
+          ctx.save();
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(xEntry, yEntry);
+          ctx.lineTo(xExit, yExit);
+          ctx.stroke();
+          ctx.restore();
+
+          // Entry: triangle pointing in the trade direction
+          const up = t.side === 'buy';
+          ctx.fillStyle = sideCol;
+          ctx.beginPath();
+          ctx.moveTo(xEntry, yEntry + (up ? -6 : 6));
+          ctx.lineTo(xEntry - 5, yEntry + (up ? 3 : -3));
+          ctx.lineTo(xEntry + 5, yEntry + (up ? 3 : -3));
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // Exit: ring in the result colour
+        ctx.fillStyle = isDark ? '#131722' : '#ffffff';
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(xExit, yExit, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // P&L tag beside the exit
+        const label = `${t.side === 'buy' ? 'B' : 'S'} ${t.lots} ${fmtMoney(t.pnl)}`;
+        const tw = ctx.measureText(label).width + 8;
+        const tx = xExit + 7 + tw > pane.w ? xExit - 7 - tw : xExit + 7;
+        const ty = yExit - 8;
+        ctx.fillStyle = col;
+        ctx.fillRect(tx, ty, tw, 16);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(label, tx + 4, ty + 8);
+      }
+      ctx.textBaseline = 'alphabetic';
+    }
+
     ctx.font = 'bold 11px ui-monospace, SFMono-Regular, Menlo, monospace';
 
     const tagFont = 'bold 11px ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -1460,7 +1613,10 @@ export default function TradingTerminal() {
     isValidTradeLevel,
     logicalForTime,
     paneSize,
+    xForTime,
+    yForPrice,
   ]);
+  drawAllRef.current = drawAll;
 
   // R:R labels show $ amounts for the chosen lot size, so redraw when it changes
   useEffect(() => {
@@ -1506,6 +1662,7 @@ export default function TradingTerminal() {
       const nextPositions = [...cur.positions];
       const nextOrders = [...cur.orders];
       const nextHistory = [...cur.history];
+      const closedTrades: JournalTrade[] = [];
       let nextBalance = cur.balance;
       let nextRealized = cur.realizedPnl;
 
@@ -1577,6 +1734,7 @@ export default function TradingTerminal() {
             closedAt: eventLabel,
             closeBarTime: eventTime,
           });
+          closedTrades.push(journalRow(pos, exitPrc, pnl, exitReason, eventTime, eventLabel));
           changed = true;
         }
       }
@@ -1590,12 +1748,13 @@ export default function TradingTerminal() {
           orders: nextOrders,
           history: nextHistory.slice(0, 200),
         });
+        recordTrades(closedTrades);
         syncTradeMarkers();
       } else {
         setPaper({ ...cur, positions: nextPositions });
       }
     },
-    [savePaper, simClock, syncTradeMarkers]
+    [journalRow, recordTrades, savePaper, simClock, syncTradeMarkers]
   );
 
   // Initialize lightweight-charts instance once on mount (NO BACKGROUND GRID)
@@ -3401,10 +3560,11 @@ export default function TradingTerminal() {
           ...cur.history,
         ].slice(0, 200),
       });
+      recordTrades([journalRow(pos, exitPrice, pnl, reason, time, label)]);
       syncTradeMarkers();
       drawAll();
     },
-    [currentQuotes, drawAll, savePaper, simClock, syncTradeMarkers]
+    [currentQuotes, drawAll, journalRow, recordTrades, savePaper, simClock, syncTradeMarkers]
   );
 
   /** Sets both TP and SL on a position after checking each is on the valid side of the market. */
@@ -4159,6 +4319,10 @@ export default function TradingTerminal() {
           {/* Paper Trading Dock */}
           <PaperTradingDock
             paper={paper}
+            journal={journal}
+            onClearJournal={clearJournal}
+            showOnChart={showTradeHistory}
+            onToggleShowOnChart={toggleTradeHistory}
             currentInstrument={instrument}
             currentBid={bidPrice}
             currentAsk={tradeAsk}
@@ -4270,6 +4434,7 @@ export default function TradingTerminal() {
         onConfirm={newBalance => {
           savePaper({
             initialized: true,
+            accountId: newId('acct'),
             initialBalance: newBalance,
             balance: newBalance,
             realizedPnl: 0,

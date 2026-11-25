@@ -113,6 +113,8 @@ export interface PaperTradeRecord {
 
 export interface PaperAccountState {
   initialized?: boolean;
+  /** Changes on every balance reset, so the trade journal can tell accounts apart */
+  accountId?: string;
   initialBalance?: number;
   balance: number;
   realizedPnl: number;

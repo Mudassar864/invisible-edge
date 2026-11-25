@@ -1,11 +1,16 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { PRECISION_MAP } from '@/config/instruments';
 import { InstrumentId, PaperAccountState, PaperPosition } from '@/types/trading';
+import { JournalTrade, fmtDuration, journalStats, journalToCsv } from '@/lib/tradeJournal';
 
 interface PaperTradingDockProps {
   paper: PaperAccountState;
+  journal: JournalTrade[];
+  onClearJournal: () => void;
+  showOnChart: boolean;
+  onToggleShowOnChart: (show: boolean) => void;
   currentInstrument: InstrumentId;
   currentBid: number | null;
   currentAsk: number | null;
@@ -37,6 +42,10 @@ export function fmtMoney(val: number): string {
 
 export default function PaperTradingDock({
   paper,
+  journal,
+  onClearJournal,
+  showOnChart,
+  onToggleShowOnChart,
   currentInstrument,
   currentBid,
   currentAsk,
@@ -52,6 +61,38 @@ export default function PaperTradingDock({
 }: PaperTradingDockProps) {
   const [tab, setTab] = useState<'positions' | 'orders' | 'history'>('positions');
   const [collapsed, setCollapsed] = useState(false);
+  const [histScope, setHistScope] = useState<'account' | 'all'>('account');
+  const [histSymbol, setHistSymbol] = useState<'all' | InstrumentId>('all');
+  const [histMode, setHistMode] = useState<'all' | 'live' | 'replay'>('all');
+
+  const journalSymbols = useMemo(
+    () => Array.from(new Set(journal.map(t => t.instrument))).sort(),
+    [journal]
+  );
+  const shownTrades = useMemo(
+    () =>
+      journal.filter(
+        t =>
+          (histScope === 'all' || t.accountId === paper.accountId) &&
+          (histSymbol === 'all' || t.instrument === histSymbol) &&
+          (histMode === 'all' || t.mode === histMode)
+      ),
+    [journal, histScope, histSymbol, histMode, paper.accountId]
+  );
+  const stats = useMemo(() => journalStats(shownTrades), [shownTrades]);
+
+  const exportCsv = () => {
+    const blob = new Blob([journalToCsv(shownTrades)], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `trade-history-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+  const pnlColor = (v: number) => (v > 0 ? '#089981' : v < 0 ? '#f23645' : undefined);
 
   const getMark = (pos: PaperPosition) => {
     if (pos.instrument === currentInstrument && currentBid != null && currentAsk != null) {
@@ -99,8 +140,8 @@ export default function PaperTradingDock({
             className={`paper-tab ${tab === 'history' ? 'active' : ''}`}
             onClick={() => setTab('history')}
           >
-            <span className="label-long">Account History</span>
-            <span className="label-short">History</span> (<span>{paper.history.length}</span>)
+            <span className="label-long">Trade History</span>
+            <span className="label-short">History</span> (<span>{shownTrades.length}</span>)
           </button>
         </div>
 
@@ -354,47 +395,166 @@ export default function PaperTradingDock({
             </table>
           ))}
 
-        {tab === 'history' &&
-          (paper.history.length === 0 ? (
-            <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)' }}>
-              No closed trades yet.
-            </div>
-          ) : (
-            <table className="paper-table">
-              <thead>
-                <tr>
-                  <th>Time</th>
-                  <th>Symbol</th>
-                  <th>Side</th>
-                  <th>Lots</th>
-                  <th>Entry</th>
-                  <th>Exit</th>
-                  <th>Reason</th>
-                  <th>Realized P&amp;L</th>
-                </tr>
-              </thead>
-              <tbody>
-                {paper.history.map((h, idx) => (
-                  <tr key={`${h.id}-${idx}`}>
-                    <td data-label="Time" className="cell-time" style={{ color: 'var(--text-muted)' }}>{h.closedAt}</td>
-                    <td data-label="Symbol" className="cell-symbol">
-                      <strong>{h.instrument.toUpperCase()}</strong>
-                    </td>
-                    <td data-label="Side">
-                      <span className={`badge-side ${h.side}`}>{h.side.toUpperCase()}</span>
-                    </td>
-                    <td data-label="Lots">{h.lots}</td>
-                    <td data-label="Entry">{formatPrice(h.entryPrice, h.instrument)}</td>
-                    <td data-label="Exit">{formatPrice(h.exitPrice, h.instrument)}</td>
-                    <td data-label="Reason">{h.reason}</td>
-                    <td data-label="Realized P&amp;L" className={h.pnl >= 0 ? 'up' : 'down'}>
-                      <strong>{fmtMoney(h.pnl)}</strong>
-                    </td>
-                  </tr>
+        {tab === 'history' && (
+          <>
+            <div className="journal-bar">
+              <select
+                value={histScope}
+                onChange={e => setHistScope(e.target.value as 'account' | 'all')}
+                title="Trades on the current paper account, or on every account since you started"
+              >
+                <option value="account">This account</option>
+                <option value="all">All time</option>
+              </select>
+              <select
+                value={histSymbol}
+                onChange={e => setHistSymbol(e.target.value as 'all' | InstrumentId)}
+              >
+                <option value="all">All symbols</option>
+                {journalSymbols.map(sym => (
+                  <option key={sym} value={sym}>
+                    {sym.toUpperCase()}
+                  </option>
                 ))}
-              </tbody>
-            </table>
-          ))}
+              </select>
+              <select
+                value={histMode}
+                onChange={e => setHistMode(e.target.value as 'all' | 'live' | 'replay')}
+              >
+                <option value="all">Live &amp; replay</option>
+                <option value="live">Live only</option>
+                <option value="replay">Replay only</option>
+              </select>
+              <div className="journal-stats">
+                <span>
+                  Trades <strong>{stats.count}</strong>
+                </span>
+                <span>
+                  Win rate <strong>{stats.winRate.toFixed(1)}%</strong>
+                </span>
+                <span>
+                  Net <strong style={{ color: pnlColor(stats.net) }}>{fmtMoney(stats.net)}</strong>
+                </span>
+                <span>
+                  Profit factor{' '}
+                  <strong>
+                    {stats.profitFactor == null
+                      ? stats.wins
+                        ? '\u221e'
+                        : '-'
+                      : stats.profitFactor.toFixed(2)}
+                  </strong>
+                </span>
+                <span>
+                  Avg win{' '}
+                  <strong style={{ color: pnlColor(stats.avgWin) }}>{fmtMoney(stats.avgWin)}</strong>
+                </span>
+                <span>
+                  Avg loss{' '}
+                  <strong style={{ color: pnlColor(-stats.avgLoss) }}>
+                    {fmtMoney(-stats.avgLoss)}
+                  </strong>
+                </span>
+              </div>
+              <div className="journal-actions">
+                <label
+                  className="journal-toggle"
+                  title="Draw closed trades on the chart: dotted line from entry to exit, green for wins, red for losses"
+                >
+                  <input
+                    type="checkbox"
+                    checked={showOnChart}
+                    onChange={e => onToggleShowOnChart(e.target.checked)}
+                  />
+                  Show on chart
+                </label>
+                <button
+                  type="button"
+                  className="dock-btn"
+                  onClick={exportCsv}
+                  disabled={shownTrades.length === 0}
+                  title="Download the trades shown as a CSV file"
+                >
+                  Export CSV
+                </button>
+                <button
+                  type="button"
+                  className="dock-btn"
+                  disabled={journal.length === 0}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        `Delete all ${journal.length} trades from your trade history? This cannot be undone.`
+                      )
+                    ) {
+                      onClearJournal();
+                    }
+                  }}
+                  title="Delete your whole trade history"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+            {shownTrades.length === 0 ? (
+              <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)' }}>
+                {journal.length === 0
+                  ? 'No closed trades yet. Every trade you close is saved here, even after a balance reset.'
+                  : histScope === 'account' && histSymbol === 'all' && histMode === 'all'
+                  ? 'No trades on this account yet. Pick "All time" to see trades from earlier accounts.'
+                  : 'No trades match these filters.'}
+              </div>
+            ) : (
+              <table className="paper-table">
+                <thead>
+                  <tr>
+                    <th>Closed</th>
+                    <th>Symbol</th>
+                    <th>Side</th>
+                    <th>Lots</th>
+                    <th>Entry</th>
+                    <th>Exit</th>
+                    <th>TP</th>
+                    <th>SL</th>
+                    <th>Duration</th>
+                    <th>Pips / Pts</th>
+                    <th>Reason</th>
+                    <th>Realized P&amp;L</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shownTrades.map(t => (
+                    <tr key={t.id}>
+                      <td data-label="Closed" className="cell-time" style={{ color: 'var(--text-muted)' }}>
+                        {t.closedAt}
+                      </td>
+                      <td data-label="Symbol" className="cell-symbol">
+                        <strong>{t.instrument.toUpperCase()}</strong>
+                      </td>
+                      <td data-label="Side">
+                        <span className={`badge-side ${t.side}`}>{t.side.toUpperCase()}</span>
+                      </td>
+                      <td data-label="Lots">{t.lots}</td>
+                      <td data-label="Entry">{formatPrice(t.entryPrice, t.instrument)}</td>
+                      <td data-label="Exit">{formatPrice(t.exitPrice, t.instrument)}</td>
+                      <td data-label="TP">{t.tp ? formatPrice(t.tp, t.instrument) : '-'}</td>
+                      <td data-label="SL">{t.sl ? formatPrice(t.sl, t.instrument) : '-'}</td>
+                      <td data-label="Duration">{fmtDuration(t.openTime, t.closeTime) || '-'}</td>
+                      <td data-label="Pips / Pts" className={t.pips >= 0 ? 'up' : 'down'}>
+                        {t.pips > 0 ? '+' : ''}
+                        {t.pips}
+                      </td>
+                      <td data-label="Reason">{t.reason}</td>
+                      <td data-label="Realized P&amp;L" className={t.pnl >= 0 ? 'up' : 'down'}>
+                        <strong>{fmtMoney(t.pnl)}</strong>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </>
+        )}
       </div>
     </section>
   );

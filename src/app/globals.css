@@ -1265,6 +1265,57 @@ button.tf-btn.active {
   padding: 0;
   -webkit-overflow-scrolling: touch;
 }
+.journal-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 6px 10px;
+  background: var(--bg-panel-alt);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.journal-bar select {
+  background: var(--bg-panel);
+  color: var(--text-main);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+.journal-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--text-muted);
+}
+.journal-stats strong {
+  color: var(--text-main);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  margin-left: 3px;
+}
+.journal-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.journal-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-main);
+  cursor: pointer;
+  user-select: none;
+}
+.journal-actions .dock-btn {
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+.journal-actions .dock-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 table.paper-table {
   width: 100%;
   min-width: 580px;

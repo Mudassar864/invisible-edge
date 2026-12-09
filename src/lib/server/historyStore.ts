@@ -76,6 +76,16 @@ export async function getHistoryDb(): Promise<Db> {
   return db;
 }
 
+/**
+ * Database for accounts, settings and trades. Defaults to the market-data database;
+ * set APP_DB_NAME to keep user data in a database of its own.
+ */
+export async function getAppDb(): Promise<Db> {
+  const bars = await getHistoryDb();
+  const name = process.env.APP_DB_NAME?.trim();
+  return name ? (await g.__historyMongo!).db(name) : bars;
+}
+
 export async function closeHistoryDb(): Promise<void> {
   if (g.__historyMongo) {
     const c = await g.__historyMongo;

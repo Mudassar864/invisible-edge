@@ -3,8 +3,10 @@
 import React from 'react';
 import { INSTRUMENT_LIST, TIMEFRAME_BUTTONS } from '@/config/instruments';
 import { InstrumentId, TimeframeId } from '@/types/trading';
+import UserMenu, { SessionUser } from './UserMenu';
 
 interface TopHeaderBarProps {
+  user: SessionUser;
   instrument: InstrumentId;
   timeframe: TimeframeId;
   replayActive: boolean;
@@ -26,6 +28,7 @@ interface TopHeaderBarProps {
 }
 
 export default function TopHeaderBar({
+  user,
   instrument,
   timeframe,
   replayActive,
@@ -185,6 +188,8 @@ export default function TopHeaderBar({
         </span>
         <span className="ticker-time" style={{ color: 'var(--text-muted)', fontSize: 11 }}>{timeText}</span>
       </div>
+
+      <UserMenu user={user} />
     </header>
   );
 }

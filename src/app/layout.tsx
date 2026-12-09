@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
+import './app-pages.css';
 
 export const metadata: Metadata = {
   title: 'Invisible Edge — Backtest & Paper Trade',

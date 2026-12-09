@@ -10,7 +10,8 @@
     "start": "next start",
     "sync": "node download_all_csv.js",
     "watch": "node download_all_csv.js --watch=5",
-    "resample": "node resample_m1.js"
+    "resample": "node resample_m1.js",
+    "create-admin": "node scripts/create-admin.mjs"
   },
   "dependencies": {
     "dukascopy-node": "^1.50.0",

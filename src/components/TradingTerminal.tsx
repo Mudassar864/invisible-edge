@@ -57,12 +57,20 @@ import BalanceModal from './BalanceModal';
 import PositionModal from './PositionModal';
 import {
   JOURNAL_MAX,
-  JOURNAL_STORAGE_KEY,
   JournalTrade,
   calcPips,
   fromLegacyHistory,
   parseJournal,
 } from '@/lib/tradeJournal';
+import {
+  cloudStorage,
+  deleteAllTrades,
+  initCloudStorage,
+  markLegacyImported,
+  takeLegacyBrowserData,
+  uploadTrades,
+} from '@/lib/cloudStorage';
+import type { SessionUser } from './UserMenu';
 
 const PAGE = 500;
 const PAPER_STORAGE_KEY = 'tv_paper_trading_v1';
@@ -159,23 +167,8 @@ function newId(prefix: string): string {
   return `${prefix}_${rand}`;
 }
 
-// localStorage can throw (private mode, quota exceeded, blocked storage) — never let it crash the app
-const storage = {
-  get(key: string): string | null {
-    try {
-      return window.localStorage.getItem(key);
-    } catch {
-      return null;
-    }
-  },
-  set(key: string, value: string): void {
-    try {
-      window.localStorage.setItem(key, value);
-    } catch (err) {
-      console.warn(`Could not persist "${key}":`, err);
-    }
-  },
-};
+// Settings, symbols, drawings and the paper account are saved to the signed-in user's account
+const storage = cloudStorage;
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isPrice = (v: unknown): v is number | null => v == null || (isNum(v) && v > 0);
@@ -271,7 +264,25 @@ interface RRHandle {
   color: string;
 }
 
-export default function TradingTerminal() {
+interface TradingTerminalProps {
+  user: SessionUser;
+  /** The user's saved settings, symbols, drawings and paper account */
+  initialKv: Record<string, string>;
+  /** The user's closed trades, newest first */
+  initialTrades: JournalTrade[];
+  /** Admin viewing another user's chart read-only: whose it is and where "back" goes */
+  viewing?: { name: string; email: string; backHref: string };
+}
+
+export default function TradingTerminal({
+  user,
+  initialKv,
+  initialTrades,
+  viewing,
+}: TradingTerminalProps) {
+  // Load the account's saved state into storage before anything reads it
+  const [saveError, setSaveError] = useState<string | null>(null);
+  useState(() => initCloudStorage(initialKv, msg => setSaveError(msg), !!viewing));
   const [mounted, setMounted] = useState(false);
   const [instrument, setInstrument] = useState<InstrumentId>('xauusd');
   const [timeframe, setTimeframe] = useState<TimeframeId>('m1');
@@ -485,8 +496,22 @@ export default function TradingTerminal() {
     []
   );
 
-  // Hydrate persistent settings from localStorage BEFORE rendering chart UI
+  // Hydrate persistent settings from the account BEFORE rendering chart UI
   useEffect(() => {
+    let importedTrades: JournalTrade[] = [];
+    // First sign-in on a browser that was used before accounts existed: move its data in
+    if (!viewing && !initialKv[PAPER_STORAGE_KEY] && initialTrades.length === 0) {
+      const legacy = takeLegacyBrowserData();
+      if (legacy) {
+        for (const [k, v] of Object.entries(legacy.kv)) storage.set(k, v);
+        importedTrades = parseJournal(legacy.journal);
+        for (let i = 0; i < importedTrades.length; i += 500) {
+          uploadTrades(importedTrades.slice(i, i + 500));
+        }
+      }
+      markLegacyImported();
+    }
+
     const savedInst = storage.get('tv_selected_instrument') as InstrumentId | null;
     const savedTf = storage.get('tv_selected_timeframe') as TimeframeId | null;
     if (savedInst && PRECISION_MAP[savedInst]) {
@@ -528,11 +553,11 @@ export default function TradingTerminal() {
         rawPaper = { ...rawPaper, accountId: newId('acct') };
         storage.set(PAPER_STORAGE_KEY, JSON.stringify(rawPaper));
       }
-      let savedJournal = parseJournal(storage.get(JOURNAL_STORAGE_KEY));
+      let savedJournal = initialTrades.length ? initialTrades : importedTrades;
       if (rawPaper && savedJournal.length === 0 && rawPaper.history.length > 0) {
-        // First run with the journal: keep the trades already in the account history
+        // Paper account from before the journal existed: keep its closed trades
         savedJournal = fromLegacyHistory(rawPaper.history, rawPaper.accountId!);
-        storage.set(JOURNAL_STORAGE_KEY, JSON.stringify(savedJournal));
+        uploadTrades(savedJournal);
       }
       journalRef.current = savedJournal;
       setJournal(savedJournal);
@@ -542,16 +567,19 @@ export default function TradingTerminal() {
       if (rawPaper) {
         setPaper(rawPaper);
         paperRef.current = rawPaper;
-      } else {
+      } else if (!viewing) {
         setIsFirstTimeVisitor(true);
         setBalanceModalOpen(true);
       }
     } catch {
-      setIsFirstTimeVisitor(true);
-      setBalanceModalOpen(true);
+      if (!viewing) {
+        setIsFirstTimeVisitor(true);
+        setBalanceModalOpen(true);
+      }
     }
 
     setMounted(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const toggleTheme = useCallback(() => {
@@ -578,15 +606,18 @@ export default function TradingTerminal() {
     const next = [...trades, ...journalRef.current].slice(0, JOURNAL_MAX);
     journalRef.current = next;
     setJournal(next);
-    storage.set(JOURNAL_STORAGE_KEY, JSON.stringify(next));
+    uploadTrades(trades);
     drawAllRef.current?.();
   }, []);
 
   const clearJournal = useCallback(() => {
-    journalRef.current = [];
-    setJournal([]);
-    storage.set(JOURNAL_STORAGE_KEY, '[]');
-    drawAllRef.current?.();
+    deleteAllTrades()
+      .then(() => {
+        journalRef.current = [];
+        setJournal([]);
+        drawAllRef.current?.();
+      })
+      .catch((err: Error) => alert(err.message || 'Could not clear your trade history.'));
   }, []);
 
   const toggleTradeHistory = useCallback((show: boolean) => {
@@ -3687,7 +3718,25 @@ export default function TradingTerminal() {
 
   return (
     <div id="app-shell" data-theme={theme} onClick={() => setContextMenu(null)}>
+      {viewing && (
+        <div className="view-banner" role="status">
+          <span>
+            Viewing <strong>{viewing.name}</strong>&apos;s chart ({viewing.email}): their symbols,
+            drawings, open positions and closed trades. Read-only — nothing you change is saved.
+          </span>
+          <a href={viewing.backHref}>← Back to user</a>
+        </div>
+      )}
+      {saveError && (
+        <div className="save-error" role="alert">
+          {saveError} Retrying…
+          <button type="button" onClick={() => setSaveError(null)} aria-label="Dismiss">
+            ✕
+          </button>
+        </div>
+      )}
       <TopHeaderBar
+        user={user}
         instrument={instrument}
         timeframe={timeframe}
         replayActive={replayMode !== 'off'}

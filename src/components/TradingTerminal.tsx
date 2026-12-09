@@ -62,7 +62,10 @@ import {
   fromLegacyHistory,
   parseJournal,
 } from '@/lib/tradeJournal';
+import DrawingsListPanel from './drawing/DrawingsListPanel';
+import { DRAWINGS_KEY_PREFIX, DrawingSummary, summarizeDrawings } from '@/lib/drawing/summary';
 import {
+  cloudKeys,
   cloudStorage,
   deleteAllTrades,
   initCloudStorage,
@@ -264,6 +267,17 @@ interface RRHandle {
   color: string;
 }
 
+/** Bars a jump may load: 3 pages of 5000, so going back to an old drawing stays quick */
+const MAX_JUMP_BARS = 15000;
+
+/** The timeframe to use to reach back to `start`: the current one, or the smallest that's quick. */
+function timeframeToReach(start: number, current: TimeframeId): TimeframeId {
+  const ladder: TimeframeId[] = ['m1', 'm3', 'm5', 'm15', 'm30', 'h1', 'h2', 'h4', 'd1'];
+  const back = Date.now() / 1000 - start;
+  if (back / (TIMEFRAME_SECONDS[current] || 60) <= MAX_JUMP_BARS) return current;
+  return ladder.find(t => back / TIMEFRAME_SECONDS[t] <= MAX_JUMP_BARS) ?? 'd1';
+}
+
 interface TradingTerminalProps {
   user: SessionUser;
   /** The user's saved settings, symbols, drawings and paper account */
@@ -272,6 +286,8 @@ interface TradingTerminalProps {
   initialTrades: JournalTrade[];
   /** Admin viewing another user's chart read-only: whose it is and where "back" goes */
   viewing?: { name: string; email: string; backHref: string };
+  /** Open scrolled to this time (and select this drawing), e.g. from the admin drawings list */
+  initialFocus?: { time: number; end?: number; drawingId?: string };
 }
 
 export default function TradingTerminal({
@@ -279,6 +295,7 @@ export default function TradingTerminal({
   initialKv,
   initialTrades,
   viewing,
+  initialFocus,
 }: TradingTerminalProps) {
   // Load the account's saved state into storage before anything reads it
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -314,6 +331,17 @@ export default function TradingTerminal({
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [drawingsCount, setDrawingsCount] = useState(0);
+  // Drawings list: every drawing on every symbol, click one to go to it
+  const [drawingsPanelOpen, setDrawingsPanelOpen] = useState(false);
+  const [drawingsPanelItems, setDrawingsPanelItems] = useState<DrawingSummary[]>([]);
+  const [focusBusyId, setFocusBusyId] = useState<string | null>(null);
+  /** A time to scroll to once the chart (re)loads */
+  const pendingFocusRef = useRef<{ time: number; end?: number; drawingId?: string } | null>(
+    initialFocus ?? null
+  );
+  const focusTimeRef = useRef<
+    ((time: number, end?: number, drawingId?: string) => Promise<void>) | null
+  >(null);
   const [, setDrawingsTick] = useState(0);
   const [hoverCursor, setHoverCursor] = useState<string>('');
   const [contextMenu, setContextMenu] = useState<{
@@ -522,6 +550,11 @@ export default function TradingTerminal({
       setTimeframe(savedTf);
       timeframeRef.current = savedTf;
     }
+    if (pendingFocusRef.current) {
+      const tf = timeframeToReach(pendingFocusRef.current.time, timeframeRef.current);
+      setTimeframe(tf);
+      timeframeRef.current = tf;
+    }
     setMagnetOn(storage.get('tv_magnet_on') === 'true');
     setMagnetStrong(storage.get('tv_magnet_strong') === 'true');
     setFavoritesVisible(storage.get('tv_fav_bar_visible') !== 'false');
@@ -619,6 +652,62 @@ export default function TradingTerminal({
       })
       .catch((err: Error) => alert(err.message || 'Could not clear your trade history.'));
   }, []);
+
+  /** Reads every saved drawing on every symbol (the current chart's from memory). */
+  const refreshDrawingsList = useCallback(() => {
+    const items: DrawingSummary[] = [];
+    const current = instrumentRef.current;
+    items.push(...summarizeDrawings(current, drawingsRef.current));
+    for (const key of cloudKeys()) {
+      if (!key.startsWith(DRAWINGS_KEY_PREFIX)) continue;
+      const sym = key.slice(DRAWINGS_KEY_PREFIX.length) as InstrumentId;
+      if (sym === current || !PRECISION_MAP[sym]) continue;
+      items.push(...summarizeDrawings(sym, storage.get(key)));
+    }
+    setDrawingsPanelItems(items);
+  }, []);
+
+  /**
+   * Goes to a drawing: switches symbol if needed and, when the drawing is far back, a
+   * timeframe that can reach it in a few requests, then scrolls to it and selects it.
+   */
+  const goToDrawing = useCallback(
+    (item: DrawingSummary) => {
+      if (replayRef.current.mode !== 'off') {
+        alert('Exit Bar Replay first to jump to a drawing.');
+        return;
+      }
+      const focus = { time: item.start, end: item.end, drawingId: item.id };
+      setFocusBusyId(item.id);
+      // Never leave the list locked if loading history fails
+      setTimeout(() => setFocusBusyId(id => (id === item.id ? null : id)), 30000);
+      const tf = timeframeToReach(item.start, timeframeRef.current);
+      const symbolChanges = item.symbol !== instrumentRef.current;
+      const tfChanges = tf !== timeframeRef.current;
+      if (!symbolChanges && !tfChanges && viewReadyRef.current) {
+        const run = focusTimeRef.current;
+        if (run) run(focus.time, focus.end, focus.drawingId).finally(() => setFocusBusyId(null));
+        else setFocusBusyId(null);
+        return;
+      }
+      pendingFocusRef.current = focus;
+      if (symbolChanges) {
+        setSelectedId(null);
+        selectedIdRef.current = null;
+        setInstrument(item.symbol);
+        storage.set('tv_selected_instrument', item.symbol);
+      }
+      if (tfChanges) {
+        setTimeframe(tf);
+        storage.set('tv_selected_timeframe', tf);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (drawingsPanelOpen) refreshDrawingsList();
+  }, [drawingsPanelOpen, drawingsCount, instrument, refreshDrawingsList]);
 
   const toggleTradeHistory = useCallback((show: boolean) => {
     showTradeHistoryRef.current = show;
@@ -2038,6 +2127,72 @@ export default function TradingTerminal({
     [drawAll, evaluatePaperOrdersAndStops, syncTradeMarkers, updateViewLabel]
   );
 
+  /**
+   * Scrolls the chart to a time (or a time span), loading older bars first when it is further
+   * back than what is loaded, and selects a drawing there if one is given.
+   */
+  const focusTime = useCallback(
+    async (time: number, end?: number, drawingId?: string) => {
+      const chart = chartRef.current;
+      const cs = candleSeriesRef.current;
+      if (!chart || !cs || !candlesRef.current.length) return;
+      const gen = loadGenRef.current;
+      const tfSec = TIMEFRAME_SECONDS[timeframeRef.current] || 60;
+      const margin = tfSec * 60;
+      // Pages of up to 5000 bars; the timeframe was chosen so this stays a few requests
+      for (let guard = 0; guard < 8; guard++) {
+        const first = candlesRef.current[0]?.time;
+        if (first == null || first <= time - margin || !hasMoreRef.current) break;
+        setRangeLabel('Loading history for this drawing...');
+        try {
+          const params = new URLSearchParams({
+            instrument: instrumentRef.current,
+            timeframe: timeframeRef.current,
+            limit: '5000',
+            before: String(first),
+          });
+          const res = await fetch('/api/candles?' + params, { cache: 'no-store' });
+          const data = await res.json();
+          if (gen !== loadGenRef.current) return;
+          if (!res.ok || data.error) break;
+          const fresh = ((data.candles || []) as Candle[]).filter(b => b.time < first);
+          if (!fresh.length) {
+            hasMoreRef.current = false;
+            break;
+          }
+          hasMoreRef.current = !!data.hasMore;
+          candlesRef.current = fresh.concat(candlesRef.current);
+        } catch {
+          break;
+        }
+      }
+      if (gen !== loadGenRef.current) return;
+
+      const list = candlesRef.current;
+      const i0 = indexAtTime(list, time);
+      const i1 = indexAtTime(list, end ?? time);
+      const minHalf = Math.min(120, Math.max(40, Math.floor((paneSize().w || 900) / 16)));
+      const pad = Math.max(minHalf, Math.ceil((i1 - i0) * 0.6));
+      const mid = (i0 + i1) / 2;
+      adjustingRangeRef.current = true;
+      cs.setData(list.map(b => ({ ...b, time: b.time as Time })));
+      chart.priceScale('right').applyOptions({ autoScale: true });
+      setAutoScale(true);
+      chart.timeScale().setVisibleLogicalRange({ from: mid - pad, to: mid + pad });
+      adjustingRangeRef.current = false;
+      if (drawingId && drawingsRef.current.some(d => d.id === drawingId)) {
+        setSelectedId(drawingId);
+        selectedIdRef.current = drawingId;
+      }
+      syncTradeMarkers();
+      drawAll();
+      requestAnimationFrame(drawAll);
+      updateViewLabel();
+    },
+    [drawAll, paneSize, syncTradeMarkers, updateViewLabel]
+  );
+  focusTimeRef.current = focusTime;
+
   // Load older candles when scrolling left — NEVER prepend mid-drag so the chart never jumps!
   const loadOlder = useCallback(async () => {
     if (isChartPointerDownRef.current) {
@@ -2266,6 +2421,13 @@ export default function TradingTerminal({
             updateViewLabel();
             drawAll();
             setTimeout(drawAll, 50);
+            const focus = pendingFocusRef.current;
+            if (focus) {
+              pendingFocusRef.current = null;
+              focusTimeRef.current?.(focus.time, focus.end, focus.drawingId).finally(() =>
+                setFocusBusyId(null)
+              );
+            }
           });
 
           const latest = latestBarRef.current;
@@ -3724,7 +3886,12 @@ export default function TradingTerminal({
             Viewing <strong>{viewing.name}</strong>&apos;s chart ({viewing.email}): their symbols,
             drawings, open positions and closed trades. Read-only — nothing you change is saved.
           </span>
-          <a href={viewing.backHref}>← Back to user</a>
+          <span className="view-banner-actions">
+            <button type="button" onClick={() => setDrawingsPanelOpen(o => !o)}>
+              {drawingsPanelOpen ? 'Hide drawings list' : 'Drawings list'}
+            </button>
+            <a href={viewing.backHref}>← Back to user</a>
+          </span>
         </div>
       )}
       {saveError && (
@@ -3791,6 +3958,8 @@ export default function TradingTerminal({
           drawingsHidden={drawingsHidden}
           drawingsCount={drawingsCount}
           hasSelectedDrawing={!!selectedId}
+          drawingsListOpen={drawingsPanelOpen}
+          onToggleDrawingsList={() => setDrawingsPanelOpen(o => !o)}
           onSelectTool={selectTool}
           onZoomIn={() => {
             const r = chartRef.current?.timeScale().getVisibleLogicalRange();
@@ -4317,6 +4486,17 @@ export default function TradingTerminal({
 
             {loading && <div id="loading-overlay">Loading visible bars...</div>}
             <div id="chart" ref={chartContainerRef} />
+
+            {drawingsPanelOpen && (
+              <DrawingsListPanel
+                items={drawingsPanelItems}
+                currentSymbol={instrument}
+                ownerName={viewing?.name}
+                busyId={focusBusyId}
+                onGo={goToDrawing}
+                onClose={() => setDrawingsPanelOpen(false)}
+              />
+            )}
 
             <DrawingOverlay
               armed={!isCursorMode}

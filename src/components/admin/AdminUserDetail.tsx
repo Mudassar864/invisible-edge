@@ -9,6 +9,7 @@ import TempPasswordDialog from './TempPasswordDialog';
 import { PRECISION_MAP } from '@/config/instruments';
 import { InstrumentId, PaperOrder, PaperPosition } from '@/types/trading';
 import { JournalTrade, fmtDuration, journalStats, journalToCsv } from '@/lib/tradeJournal';
+import { DrawingSummary, fmtAgo, fmtDrawingTime } from '@/lib/drawing/summary';
 
 interface DetailUser extends SessionUser {
   disabled: boolean;
@@ -41,14 +42,22 @@ export default function AdminUserDetail({
   me: SessionUser;
   user: DetailUser;
   trades: JournalTrade[];
-  /** Number of drawings per symbol */
-  drawings: Record<string, number>;
+  /** Every drawing the user has, newest first */
+  drawings: DrawingSummary[];
   paper: PaperSummary | null;
 }) {
   const isMe = user.id === me.id;
   const chartHref = (sym?: string) =>
     `/admin/users/${user.id}/chart${sym ? `?symbol=${encodeURIComponent(sym)}` : ''}`;
-  const drawingList = Object.entries(drawings).sort((a, b) => b[1] - a[1]);
+  const [drawSymbol, setDrawSymbol] = useState<'all' | InstrumentId>('all');
+  const drawingSymbols = useMemo(() => {
+    const m = new Map<InstrumentId, number>();
+    for (const d of drawings) m.set(d.symbol, (m.get(d.symbol) ?? 0) + 1);
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  }, [drawings]);
+  const shownDrawings = drawings.filter(d => drawSymbol === 'all' || d.symbol === drawSymbol);
+  const drawingHref = (d: DrawingSummary) =>
+    `/admin/users/${user.id}/chart?symbol=${d.symbol}&t=${d.start}&end=${d.end}&d=${encodeURIComponent(d.id)}`;
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [tempPw, setTempPw] = useState<string | null>(null);
@@ -200,19 +209,65 @@ export default function AdminUserDetail({
         </div>
       </div>
 
-      <h2 className="section-title">Drawings</h2>
-      {drawingList.length ? (
-        <div className="symbol-chips">
-          {drawingList.map(([sym, n]) => (
-            <a key={sym} className="symbol-chip" href={chartHref(sym)} title={`Open ${sym.toUpperCase()} chart`}>
-              <strong>{sym.toUpperCase()}</strong>
-              <span>
-                {n} drawing{n === 1 ? '' : 's'}
-              </span>
-              <span className="chip-go">View →</span>
-            </a>
-          ))}
-        </div>
+      <h2 className="section-title">
+        Drawings <span className="muted small">({drawings.length})</span>
+      </h2>
+      {drawings.length ? (
+        <>
+          <div className="symbol-chips">
+            {drawingSymbols.map(([sym, n]) => (
+              <button
+                type="button"
+                key={sym}
+                className={`symbol-chip ${drawSymbol === sym ? 'active' : ''}`}
+                onClick={() => setDrawSymbol(drawSymbol === sym ? 'all' : sym)}
+              >
+                <strong>{sym.toUpperCase()}</strong>
+                <span>
+                  {n} drawing{n === 1 ? '' : 's'}
+                </span>
+              </button>
+            ))}
+          </div>
+          <div className="table-wrap drawings-table">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Drawn at</th>
+                  <th>Symbol</th>
+                  <th>Tool</th>
+                  <th>Text</th>
+                  <th className="num">Price</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {shownDrawings.map(d => (
+                  <tr
+                    key={`${d.symbol}:${d.id}`}
+                    className="clickable"
+                    title="Go to this drawing on the chart"
+                    onClick={() => (window.location.href = drawingHref(d))}
+                  >
+                    <td data-label="Drawn at">
+                      {fmtDrawingTime(d.start)} <small className="muted">· {fmtAgo(d.start)}</small>
+                    </td>
+                    <td data-label="Symbol"><strong>{d.symbol.toUpperCase()}</strong></td>
+                    <td data-label="Tool">
+                      <span className="tool-dot" style={{ background: d.color ?? 'var(--text-muted)' }} />
+                      {d.label}
+                    </td>
+                    <td data-label="Text" className="muted">{d.text || '—'}</td>
+                    <td data-label="Price" className="num">{px(d.price, d.symbol)}</td>
+                    <td className="cell-go">
+                      <a href={drawingHref(d)} onClick={e => e.stopPropagation()}>Go to drawing →</a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       ) : (
         <p className="muted">No drawings saved yet.</p>
       )}

@@ -2,6 +2,8 @@ import { ObjectId } from 'mongodb';
 import { authDb } from './auth';
 import { JournalTrade, parseJournal } from '@/lib/tradeJournal';
 import { PaperAccountState } from '@/types/trading';
+import { isInstrumentId } from '@/config/instruments';
+import { DRAWINGS_KEY_PREFIX, DrawingSummary, summarizeDrawings } from '@/lib/drawing/summary';
 
 /**
  * Per-user saved state. Small settings, the selected symbol/timeframe, drawings per symbol
@@ -153,21 +155,16 @@ export async function userTrades(userId: ObjectId): Promise<JournalTrade[]> {
   return (await loadUserState(userId)).trades;
 }
 
-/** Number of drawings the user has on each symbol's chart. */
-export async function drawingCounts(userId: ObjectId): Promise<Record<string, number>> {
+/** Every drawing the user has saved, on every symbol, newest first. */
+export async function drawingSummaries(userId: ObjectId): Promise<DrawingSummary[]> {
   const { kv } = await collections();
   const rows = await kv.find({ userId, key: { $regex: '^chart-drawings:' } }).toArray();
-  const out: Record<string, number> = {};
+  const out: DrawingSummary[] = [];
   for (const r of rows) {
-    try {
-      const list = JSON.parse(r.value);
-      const n = Array.isArray(list) ? list.length : 0;
-      if (n) out[r.key.slice('chart-drawings:'.length)] = n;
-    } catch {
-      // ignore malformed
-    }
+    const symbol = r.key.slice(DRAWINGS_KEY_PREFIX.length);
+    if (isInstrumentId(symbol)) out.push(...summarizeDrawings(symbol, r.value));
   }
-  return out;
+  return out.sort((a, b) => b.start - a.start);
 }
 
 export async function userPaper(userId: ObjectId): Promise<PaperAccountState | null> {

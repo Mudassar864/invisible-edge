@@ -30,6 +30,8 @@ interface DrawingToolbarProps {
   onToggleHideDrawings: () => void;
   onDeleteSelected: () => void;
   onClearDrawings: () => void;
+  drawingsListOpen: boolean;
+  onToggleDrawingsList: () => void;
 }
 
 const Svg = ({ children }: { children: React.ReactNode }) => (
@@ -199,6 +201,21 @@ export default function DrawingToolbar(props: DrawingToolbarProps) {
 
         <div className="tool-spacer" />
         <div className="tool-sep" />
+
+        <button
+          type="button"
+          className={`tool-btn ${props.drawingsListOpen ? 'active' : ''}`}
+          title="Drawings list: every drawing on every symbol, click one to go to it"
+          aria-pressed={props.drawingsListOpen}
+          onClick={props.onToggleDrawingsList}
+        >
+          <Svg>
+            <path d="M10 8h12M10 14h12M10 20h12" />
+            <circle cx="6" cy="8" r="1.2" fill="currentColor" stroke="none" />
+            <circle cx="6" cy="14" r="1.2" fill="currentColor" stroke="none" />
+            <circle cx="6" cy="20" r="1.2" fill="currentColor" stroke="none" />
+          </Svg>
+        </button>
 
         <div className={`tv-tool-wrap ${openFlyout?.group === 'trash' ? 'open' : ''}`}>
           <button

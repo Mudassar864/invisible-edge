@@ -89,6 +89,11 @@ export function flush(keepalive: boolean): void {
     });
 }
 
+/** Every account key currently held (e.g. to list drawings on all symbols). */
+export function cloudKeys(): string[] {
+  return [...values.keys()];
+}
+
 export const cloudStorage = {
   get(key: string): string | null {
     if (ready && isAccountKey(key)) return values.get(key) ?? null;

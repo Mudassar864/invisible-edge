@@ -894,3 +894,221 @@ a.symbol-chip {
 .page-head.between > a.btn-primary {
   text-decoration: none;
 }
+
+.view-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-shrink: 0;
+}
+.view-banner-actions button {
+  background: rgba(247, 162, 27, 0.18);
+  border: 1px solid rgba(247, 162, 27, 0.55);
+  color: #ffd08a;
+  border-radius: 5px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.view-banner-actions button:hover {
+  background: rgba(247, 162, 27, 0.3);
+}
+
+/* Drawings list: every drawing on every symbol */
+.drawings-panel {
+  position: absolute;
+  top: 8px;
+  right: 76px;
+  z-index: 60;
+  width: 340px;
+  max-width: calc(100% - 96px);
+  max-height: calc(100% - 52px);
+  display: flex;
+  flex-direction: column;
+  background: var(--modal-bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 16px 40px var(--modal-shadow);
+  font-size: 13px;
+  user-select: none;
+}
+.dp-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.dp-head strong {
+  color: var(--text-heading);
+  font-size: 13.5px;
+}
+.dp-count {
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.dp-close {
+  margin-left: auto;
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 2px 4px;
+}
+.dp-close:hover {
+  color: var(--text-main);
+}
+.dp-filters {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.dp-filters input,
+.dp-filters select {
+  background: var(--input-bg);
+  color: var(--text-main);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+.dp-filters input {
+  flex: 1;
+}
+.dp-body {
+  overflow-y: auto;
+  padding: 4px 0 6px;
+}
+.dp-body h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px 4px;
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.dp-body h4 em {
+  font-style: normal;
+  color: var(--up);
+  font-size: 10.5px;
+}
+.dp-body h4 span {
+  margin-left: auto;
+  font-weight: 600;
+}
+.dp-body ul {
+  list-style: none;
+}
+.dp-body li button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  background: none;
+  border: none;
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+.dp-body li button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.dp-body li button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.dp-icon {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.dp-icon svg {
+  width: 22px;
+  height: 22px;
+}
+.dp-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.dp-label {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dp-text {
+  font-weight: 400;
+  color: var(--text-muted);
+  margin-left: 6px;
+}
+.dp-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dp-go {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.dp-empty {
+  padding: 18px 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+@media (max-width: 640px) {
+  .drawings-panel {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: none;
+  }
+  .view-banner {
+    flex-wrap: wrap;
+  }
+}
+.drawings-table {
+  max-height: 420px;
+  overflow-y: auto;
+}
+.drawings-table th {
+  position: sticky;
+  top: 0;
+}
+.tool-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 7px;
+  vertical-align: middle;
+}
+.data-table td.cell-go {
+  text-align: right;
+}
+.data-table td.cell-go a {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.data-table td.cell-go::before {
+  content: none;
+}

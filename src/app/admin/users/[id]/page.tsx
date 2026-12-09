@@ -3,7 +3,7 @@ import { notFound, redirect } from 'next/navigation';
 import AdminUserDetail from '@/components/admin/AdminUserDetail';
 import { getCurrentUser, toPublicUser } from '@/lib/server/auth';
 import { findTarget } from '@/lib/server/adminGuards';
-import { drawingCounts, userPaper, userTrades } from '@/lib/server/userData';
+import { drawingSummaries, userPaper, userTrades } from '@/lib/server/userData';
 
 export const dynamic = 'force-dynamic';
 export const metadata: Metadata = { title: 'User — Admin — Invisible Edge' };
@@ -18,7 +18,7 @@ export default async function AdminUserPage({ params }: { params: Promise<{ id: 
   const [trades, paper, drawings] = await Promise.all([
     userTrades(target._id),
     userPaper(target._id),
-    drawingCounts(target._id),
+    drawingSummaries(target._id),
   ]);
 
   return (

@@ -19,6 +19,9 @@ import {
   finalizePoints,
   hitHandle,
   hitLayout,
+  hitText,
+  shapeTextPrim,
+  SHAPE_TEXT,
   labelBox,
   layoutDrawing,
   paintLayout,
@@ -470,6 +473,9 @@ export default function TradingTerminal({
   const lastPressRef = useRef<{ id: string; at: number; x: number; y: number } | null>(null);
   /** text drawing being typed into on the chart (its own text is hidden meanwhile) */
   const editingTextIdRef = useRef<string | null>(null);
+  /** Text being typed on a line / box, and the field's placement while the chart moves */
+  const shapeEditRef = useRef<{ text: string; place: () => void } | null>(null);
+  const viewOnly = !!viewing;
   const lastTextEditEndRef = useRef(0);
   /** each tool remembers the style it was last given */
   const toolStylesRef = useRef<Record<string, ToolStyle>>({});
@@ -498,6 +504,8 @@ export default function TradingTerminal({
     before?: string;
     /** Ctrl+drag: the dragged drawing is a fresh copy */
     clone?: boolean;
+    /** pressed on the selected drawing's text: a click (no drag) edits it */
+    textPress?: { x: number; y: number };
     paperLine?: TradeHit & { pressY: number; moved: boolean };
   } | null>(null);
 
@@ -1493,11 +1501,15 @@ export default function TradingTerminal({
 
       if (!RR_TOOLS.has(d.type)) {
         // All regular tools: one layout drives both painting and hit-testing
+        const editing = editingTextIdRef.current === d.id;
+        const canAddText = selected && !d.locked && !drawingsLockedRef.current && !viewOnly;
         const layout = layoutDrawing(
-          editingTextIdRef.current === d.id ? { ...d, text: ' ' } : d,
+          editing ? { ...d, text: shapeEditRef.current ? shapeEditRef.current.text : ' ' } : d,
           proj,
-          !!d.preview
+          !!d.preview,
+          editing ? 'editing' : canAddText ? 'add' : undefined
         );
+        if (editing) shapeEditRef.current?.place();
         if (!d.preview) layoutsRef.current.set(d.id, layout);
         paintLayout(ctx, layout, {
           color: d.color || (d.type === 'highlighter' ? '#f2b94b' : '#2962ff'),
@@ -2645,6 +2657,11 @@ export default function TradingTerminal({
       dash: st.dash ?? defaultDashRef.current,
       fillOpacity: st.fillOpacity ?? defaultFillOpacityRef.current,
       fontSize: st.fontSize,
+      textColor: st.textColor,
+      bold: st.bold,
+      italic: st.italic,
+      hAlign: st.hAlign,
+      vAlign: st.vAlign,
     };
   }, []);
 
@@ -2724,6 +2741,15 @@ export default function TradingTerminal({
         dash: partial.dash || style.dash,
         fillOpacity: partial.fillOpacity ?? style.fillOpacity,
         ...(partial.fontSize || style.fontSize ? { fontSize: partial.fontSize || style.fontSize } : {}),
+        ...(SHAPE_TEXT[partial.type]
+          ? {
+              textColor: partial.textColor || style.textColor,
+              bold: partial.bold ?? style.bold,
+              italic: partial.italic ?? style.italic,
+              hAlign: partial.hAlign || style.hAlign,
+              vAlign: partial.vAlign || style.vAlign,
+            }
+          : {}),
         locked: false,
       };
       drawingsRef.current.push(d);
@@ -2829,15 +2855,20 @@ export default function TradingTerminal({
   const editDrawingText = useCallback(
     (d: DrawingItem | null | undefined, isNew = false) => {
       const overlay = drawOverlayRef.current;
-      if (!overlay || !d || !TOOL_DEFS[d.type]?.text || d.locked) return;
+      const onShape = !!d && !!SHAPE_TEXT[d.type];
+      if (!overlay || !d || !(TOOL_DEFS[d.type]?.text || onShape) || d.locked || drawingsLockedRef.current) return;
+      if (onShape && viewOnly) return;
       overlay.querySelector('.draw-text-inline')?.remove();
+      if (onShape) shapeEditRef.current = { text: d.text || '', place: () => {} };
 
       // Hide the drawing's own text while the field sits on top of it
       editingTextIdRef.current = d.id;
       drawAll();
       const label = layoutsRef.current.get(d.id)?.prims.find(p => p.k === 'label');
-      if (!label || label.k !== 'label') {
+      const proj = onShape ? getProjector() : null;
+      if (onShape ? !proj || !shapeTextPrim(d, proj) : !label || label.k !== 'label') {
         editingTextIdRef.current = null;
+        shapeEditRef.current = null;
         drawAll();
         return;
       }
@@ -2845,14 +2876,32 @@ export default function TradingTerminal({
       const callout = d.type === 'callout';
       const fontPx = d.fontSize || (callout ? 13 : 14);
       const lineH = Math.round(fontPx * 1.35);
-      const pad = label.pad ?? 0;
+      const pad = label?.k === 'label' ? label.pad ?? 0 : 0;
       const field = document.createElement('textarea');
-      field.className = `draw-text-inline${callout ? ' callout' : ''}`;
+      field.className = `draw-text-inline${callout ? ' callout' : ''}${onShape ? ' on-shape' : ''}`;
       field.value = d.text || '';
-      field.placeholder = 'Text';
+      field.placeholder = onShape ? 'Add text' : 'Text';
       field.rows = 1;
       field.spellcheck = false;
-      Object.assign(field.style, {
+      // On a line or box the field sits exactly where the text will, turned with the line
+      const placeOnShape = () => {
+        const pr = getProjector();
+        const t = pr && shapeTextPrim(d, pr);
+        if (!t) return;
+        Object.assign(field.style, {
+          left: `${t.x}px`,
+          top: `${t.y}px`,
+          transform: `rotate(${t.angle}rad) translate(${-t.ax * 100}%, ${-t.ay * 100}%)`,
+          textAlign: t.ax === 0 ? 'left' : t.ax === 1 ? 'right' : 'center',
+          font: t.font,
+          lineHeight: `${lineH}px`,
+          color: t.fg,
+        });
+      };
+      if (onShape) {
+        shapeEditRef.current = { text: d.text || '', place: placeOnShape };
+        placeOnShape();
+      } else if (label?.k === 'label') Object.assign(field.style, {
         left: `${label.x}px`,
         top: `${label.y}px`,
         font: `600 ${fontPx}px ${DRAWING_FONT}`,
@@ -2864,7 +2913,8 @@ export default function TradingTerminal({
       const fit = () => {
         field.style.width = '0px';
         field.style.height = '0px';
-        field.style.width = `${Math.max(field.scrollWidth, fontPx * 2.4) + 2}px`;
+        const least = onShape ? (field.value ? 4 : fontPx * 4.4) : fontPx * 2.4;
+        field.style.width = `${Math.max(field.scrollWidth, least) + 2}px`;
         field.style.height = `${field.scrollHeight}px`;
       };
 
@@ -2877,6 +2927,17 @@ export default function TradingTerminal({
         const text = field.value.replace(/\s+$/, '');
         field.remove();
         editingTextIdRef.current = null;
+        if (onShape) {
+          // Emptying the text just removes it; the line or box stays
+          shapeEditRef.current = null;
+          const next = text.trim() ? text : '';
+          if (!cancel && next !== (d.text || '')) {
+            snapshot();
+            d.text = next;
+            saveDrawings();
+          } else drawAll();
+          return;
+        }
         const drop = cancel ? isNew : !text.trim();
         if (drop) {
           // A new note left empty disappears without leaving an undo step behind
@@ -2893,7 +2954,13 @@ export default function TradingTerminal({
         }
         saveDrawings();
       };
-      field.addEventListener('input', fit);
+      field.addEventListener('input', () => {
+        fit();
+        if (shapeEditRef.current && onShape) {
+          shapeEditRef.current.text = field.value;
+          drawAll();
+        }
+      });
       field.addEventListener('keydown', ev => {
         ev.stopPropagation();
         if (ev.key === 'Enter' && !ev.shiftKey) {
@@ -2924,8 +2991,15 @@ export default function TradingTerminal({
       field.focus();
       field.setSelectionRange(field.value.length, field.value.length);
     },
-    [drawAll, saveDrawings, snapshot]
+    [drawAll, getProjector, saveDrawings, snapshot, viewOnly]
   );
+
+  /** Whether the pointer is on the text (or "+ Add text") of a line or box */
+  const onShapeText = useCallback((d: DrawingItem, x: number, y: number) => {
+    const ctx = drawCanvasRef.current?.getContext('2d');
+    const t = layoutsRef.current.get(d.id)?.prims.find(p => p.k === 'text');
+    return !!ctx && t?.k === 'text' && hitText(ctx, t, x, y);
+  }, []);
 
   /** Text / callout tool: the note appears where you click and you type straight onto the chart */
   const placeTextAt = useCallback(
@@ -3007,6 +3081,15 @@ export default function TradingTerminal({
         dash: patch.dash,
         fillOpacity: patch.fillOpacity,
         fontSize: patch.fontSize,
+        ...(SHAPE_TEXT[d.type]
+          ? {
+              textColor: patch.textColor,
+              bold: patch.bold,
+              italic: patch.italic,
+              hAlign: patch.hAlign,
+              vAlign: patch.vAlign,
+            }
+          : {}),
       });
       saveDrawings();
     },
@@ -3158,6 +3241,12 @@ export default function TradingTerminal({
         drawAll();
       }
       if (!dragRef.current) return;
+      const press = dragRef.current.textPress;
+      if (press) {
+        // Still a click on the text until the pointer really moves
+        if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 4) return;
+        dragRef.current.textPress = undefined;
+      }
       const pt = eventPoint(e, dragRef.current.clone ? false : magnetOnRef.current);
       if (!pt) return;
 
@@ -3316,6 +3405,7 @@ export default function TradingTerminal({
         redoStackRef.current = [];
       }
       saveDrawings();
+      if (drag.textPress && moved) editDrawingText(moved);
     };
 
     // The OS interrupted the gesture (incoming call, system swipe…): drop TP/SL previews
@@ -3364,6 +3454,7 @@ export default function TradingTerminal({
     mounted,
     commitTradeLevel,
     drawAll,
+    editDrawingText,
     eventPoint,
     getProjector,
     isValidPendingPrice,
@@ -4127,6 +4218,16 @@ export default function TradingTerminal({
                 setHoverCursor(rrH.cursor);
                 return;
               }
+              if (
+                hit.id === selectedIdRef.current &&
+                activeToolRef.current !== 'eraser' &&
+                !hit.locked &&
+                !viewOnly &&
+                onShapeText(hit, x, y)
+              ) {
+                setHoverCursor('text');
+                return;
+              }
               setHoverCursor(
                 activeToolRef.current === 'eraser' ? 'pointer' : e.ctrlKey || e.metaKey ? 'copy' : 'move'
               );
@@ -4236,6 +4337,7 @@ export default function TradingTerminal({
                 return;
               }
 
+              const wasSelected = selectedIdRef.current === hit.id;
               setSelectedId(hit.id);
               selectedIdRef.current = hit.id;
               const prevPress = lastPressRef.current;
@@ -4246,7 +4348,11 @@ export default function TradingTerminal({
                 now - prevPress.at < 450 &&
                 Math.hypot(x - prevPress.x, y - prevPress.y) < 8;
               lastPressRef.current = isDouble ? null : { id: hit.id, at: now, x, y };
-              if ((isDouble || e.detail >= 2) && TOOL_DEFS[hit.type]?.text && !drawingsLockedRef.current) {
+              if (
+                (isDouble || (e.detail >= 2 && TOOL_DEFS[hit.type]?.text)) &&
+                (TOOL_DEFS[hit.type]?.text || (SHAPE_TEXT[hit.type] && !hitDrawingHandle(hit, x, y))) &&
+                !drawingsLockedRef.current
+              ) {
                 const note = hit;
                 drawAll();
                 // Open after the browser's own mouse-down focus change, or it would blur the field at once
@@ -4298,6 +4404,10 @@ export default function TradingTerminal({
                 points: hit.points.map(p => ({ ...p })),
                 before,
                 clone,
+                textPress:
+                  wasSelected && !handle && !clone && !viewOnly && onShapeText(hit, x, y)
+                    ? { x: e.clientX, y: e.clientY }
+                    : undefined,
               };
               drawAll();
             }}
@@ -4316,6 +4426,11 @@ export default function TradingTerminal({
                     selectedDrawing?.fontSize ||
                     toolStyle.fontSize ||
                     ((selectedDrawing?.type ?? activeTool) === 'callout' ? 13 : 14),
+                  textColor: (selectedDrawing ?? toolStyle).textColor || currentBarColor,
+                  bold: !!(selectedDrawing ?? toolStyle).bold,
+                  italic: !!(selectedDrawing ?? toolStyle).italic,
+                  hAlign: (selectedDrawing ?? toolStyle).hAlign,
+                  vAlign: (selectedDrawing ?? toolStyle).vAlign,
                 }}
                 onStyleChange={updateDrawingStyle}
                 onEditText={() => editDrawingText(selectedDrawing)}

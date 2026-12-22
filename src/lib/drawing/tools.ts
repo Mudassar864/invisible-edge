@@ -3,6 +3,8 @@
  * group, icon, how it is created (clicks / points) and its keyboard shortcut.
  */
 
+import type { TextHAlign, TextVAlign } from '@/types/trading';
+
 export type CreateMode = 'one' | 'text' | 'n' | 'multi' | 'free' | 'rr';
 
 export interface ToolDef {
@@ -175,6 +177,31 @@ export const groupItems = (g: ToolGroup) => g.sections.flatMap(s => s.items);
 export const CHANNEL_TOOLS = new Set(['channel', 'fibchannel']);
 /** Rectangle-like tools edited with 8 box handles */
 export const BOX_TOOLS = new Set(['rect', 'ellipse']);
+
+/** Lines and shapes you can write on, and how the text is placed */
+export const SHAPE_TEXT: Record<string, 'line' | 'box'> = {
+  trend: 'line',
+  ray: 'line',
+  infoline: 'line',
+  extline: 'line',
+  trendangle: 'line',
+  hline: 'line',
+  hray: 'line',
+  vline: 'line',
+  arrowMarker: 'line',
+  rect: 'box',
+  ellipse: 'box',
+  circle: 'box',
+  triangle: 'box',
+};
+
+/** Where text goes on a tool until the user aligns it */
+export function defaultTextAlign(type: string): { hAlign: TextHAlign; vAlign: TextVAlign } {
+  if (SHAPE_TEXT[type] === 'box') return { hAlign: 'center', vAlign: 'middle' };
+  if (type === 'vline') return { hAlign: 'right', vAlign: 'top' };
+  // The info line's own stats already sit above it
+  return { hAlign: 'center', vAlign: type === 'infoline' ? 'bottom' : 'top' };
+}
 
 /** Human-readable shortcut, e.g. "Alt+Shift+R" */
 export function shortcutLabel(tool: string): string {

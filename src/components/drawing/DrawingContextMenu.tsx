@@ -2,7 +2,7 @@
 
 import React from 'react';
 import type { DrawingItem } from '@/types/trading';
-import { TOOL_DEFS } from '@/lib/drawing/tools';
+import { SHAPE_TEXT, TOOL_DEFS } from '@/lib/drawing/tools';
 import { IconBack, IconClone, IconFront, IconGear, IconLock, IconText, IconTrash } from './icons';
 
 interface DrawingContextMenuProps {
@@ -50,7 +50,9 @@ export default function DrawingContextMenu({
     >
       <div className="ctx-title">{def?.label || drawing.type}</div>
       {item(<IconGear />, 'Settings…', onSettings)}
-      {def?.text && !drawing.locked && item(<IconText />, 'Edit text', onEditText, 'Dbl-click')}
+      {(def?.text || SHAPE_TEXT[drawing.type]) &&
+        !drawing.locked &&
+        item(<IconText />, def?.text || drawing.text ? 'Edit text' : 'Add text', onEditText, 'Dbl-click')}
       <div className="ctx-sep" />
       {item(<IconClone />, 'Clone', onClone, 'Ctrl+D')}
       {item(<IconClone />, 'Copy', onCopy, 'Ctrl+C')}

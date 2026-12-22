@@ -3,8 +3,8 @@
  * The same layout is painted and hit-tested, so what you click is what you see.
  */
 import type { DrawingItem } from '@/types/trading';
-import type { Handle, Layout, Prim, Projector } from './engine';
-import { TOOL_DEFS } from './tools';
+import type { Handle, Layout, Prim, Projector, TextPrim } from './engine';
+import { SHAPE_TEXT, TOOL_DEFS, defaultTextAlign } from './tools';
 
 type XY = { x: number; y: number };
 
@@ -83,10 +83,124 @@ function curveThrough(a: XY, b: XY, m: XY, steps = 40): XY[] {
   return out;
 }
 
+export const shapeTextFont = (d: DrawingItem) =>
+  `${d.italic ? 'italic ' : ''}${d.bold ? 700 : 400} ${d.fontSize || 14}px ${DRAWING_FONT}`;
+
+/**
+ * Text written on a line or box: along the line (or upright in the box), at the drawing's
+ * alignment. Null for tools without text or points outside the chart's data.
+ */
+export function shapeTextPrim(d: DrawingItem, p: Projector): TextPrim | null {
+  const kind = SHAPE_TEXT[d.type];
+  if (!kind || !d.points[0]) return null;
+  const pts: XY[] = [];
+  for (const q of d.points) {
+    const x = p.x(q.time);
+    const y = p.y(q.price);
+    if (x == null || y == null || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    pts.push({ x, y });
+  }
+  const def = defaultTextAlign(d.type);
+  const h = d.hAlign ?? def.hAlign;
+  const v = d.vAlign ?? def.vAlign;
+  const ax = h === 'left' ? 0 : h === 'right' ? 1 : 0.5;
+  const base = { k: 'text' as const, text: d.text || '', font: shapeTextFont(d), fg: d.textColor || d.color || '#2962ff' };
+  const off = 5 + (d.width || 2) / 2;
+
+  if (d.type === 'vline') {
+    // Reads upwards beside the line; left / right choose the side, top / bottom the place
+    const at = v === 'top' || v === 'above' ? 1 : v === 'middle' ? 0.5 : 0;
+    return {
+      ...base,
+      x: pts[0].x + (h === 'left' ? -off : h === 'right' ? off : 0),
+      y: at === 1 ? 10 : at === 0 ? p.h - 10 : p.h / 2,
+      angle: -Math.PI / 2,
+      ax: at,
+      ay: 1 - ax,
+      cut: h === 'center',
+    };
+  }
+
+  if (kind === 'line') {
+    let from = pts[0];
+    let to = pts[1];
+    if (d.type === 'hline' || d.type === 'hray') {
+      // Stay clear of the price tag at the right edge
+      const right = p.w - 16 - p.formatPrice(d.points[0].price).length * 7;
+      from = { x: d.type === 'hline' ? 0 : Math.max(0, pts[0].x), y: pts[0].y };
+      to = { x: Math.max(from.x + 20, right), y: pts[0].y };
+    }
+    if (!to) return null;
+    // Always read left to right, whichever way the line was drawn
+    if (from.x > to.x || (from.x === to.x && from.y < to.y)) [from, to] = [to, from];
+    const angle = Math.atan2(to.y - from.y, to.x - from.x);
+    const len = Math.hypot(to.x - from.x, to.y - from.y);
+    const along = ax === 0 ? 10 : ax === 1 ? len - 10 : len / 2;
+    const middle = v === 'middle';
+    const side = middle ? 0 : v === 'top' || v === 'above' ? -off : off;
+    return {
+      ...base,
+      x: from.x + Math.cos(angle) * along - Math.sin(angle) * side,
+      y: from.y + Math.sin(angle) * along + Math.cos(angle) * side,
+      angle,
+      ax,
+      ay: middle ? 0.5 : side < 0 ? 1 : 0,
+      cut: middle,
+    };
+  }
+
+  // Outer box of the shape, and the part of it where text stays inside the outline
+  let x1: number, y1: number, x2: number, y2: number;
+  if (d.type === 'circle') {
+    if (!pts[1]) return null;
+    const r = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    [x1, y1, x2, y2] = [pts[0].x - r, pts[0].y - r, pts[0].x + r, pts[0].y + r];
+  } else {
+    if (pts.length < (d.type === 'triangle' ? 3 : 2)) return null;
+    x1 = Math.min(...pts.map(q => q.x));
+    x2 = Math.max(...pts.map(q => q.x));
+    y1 = Math.min(...pts.map(q => q.y));
+    y2 = Math.max(...pts.map(q => q.y));
+  }
+  const outside = v === 'above' || v === 'below';
+  let cx = (x1 + x2) / 2;
+  let cy = (y1 + y2) / 2;
+  let hw = (x2 - x1) / 2;
+  let hh = (y2 - y1) / 2;
+  if (!outside && d.type !== 'rect') {
+    const k = d.type === 'triangle' ? 0.4 : Math.SQRT1_2;
+    hw *= k;
+    hh *= k;
+    if (d.type === 'triangle') {
+      cx = (pts[0].x + pts[1].x + pts[2].x) / 3;
+      cy = (pts[0].y + pts[1].y + pts[2].y) / 3;
+    }
+  }
+  const padX = d.type === 'rect' && !outside ? 8 : 0;
+  const padY = d.type === 'rect' ? 6 : 0;
+  const place = {
+    above: { y: y1 - 6, ay: 1 },
+    top: { y: cy - hh + padY, ay: 0 },
+    middle: { y: cy, ay: 0.5 },
+    bottom: { y: cy + hh - padY, ay: 1 },
+    below: { y: y2 + 6, ay: 0 },
+  }[v];
+  return {
+    ...base,
+    x: ax === 0 ? cx - hw + padX : ax === 1 ? cx + hw - padX : cx,
+    y: place.y,
+    ay: place.ay,
+    ax,
+    angle: 0,
+  };
+}
+
 /**
  * Layout of one drawing in screen space. `preview` is true while it is being drawn.
+ * `text`: 'add' offers "+ Add text" on an empty line or box, 'editing' keeps the text's
+ * room but leaves it unpainted (the text field sits there).
  */
-export function layoutDrawing(d: DrawingItem, p: Projector, preview = false): Layout {
+export function layoutDrawing(d: DrawingItem, p: Projector, preview = false, text?: 'add' | 'editing'): Layout {
   const prims: Prim[] = [];
   const handles: Handle[] = [];
   const pts = d.points.map(q => ({ ...q, x: p.x(q.time), y: p.y(q.price) }));
@@ -679,6 +793,22 @@ export function layoutDrawing(d: DrawingItem, p: Projector, preview = false): La
       pointHandles();
       break;
     }
+  }
+
+  const written = preview ? null : shapeTextPrim(d, p);
+  if (written && d.text?.trim()) {
+    prims.push(text === 'editing' ? { ...written, fg: 'transparent' } : written);
+  } else if (written && text === 'add') {
+    // Keep a small box free to grab: the prompt goes above it
+    const box = SHAPE_TEXT[d.type] === 'box' ? handles : [];
+    const span = (of: 'x' | 'y') => Math.max(...box.map(q => q[of])) - Math.min(...box.map(q => q[of]));
+    const small = box.length > 2 && (span('x') < 110 || span('y') < 40);
+    prims.push({
+      ...((small && shapeTextPrim({ ...d, hAlign: 'center', vAlign: 'above' }, p)) || written),
+      text: '+ Add text',
+      font: `400 ${Math.min(d.fontSize || 14, 14)}px ${DRAWING_FONT}`,
+      prompt: true,
+    });
   }
   return { prims, handles };
 }

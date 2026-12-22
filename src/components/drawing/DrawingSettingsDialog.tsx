@@ -2,8 +2,9 @@
 
 import React, { useEffect, useState } from 'react';
 import type { DrawingItem, DrawingPoint } from '@/types/trading';
-import { TOOL_DEFS } from '@/lib/drawing/tools';
+import { SHAPE_TEXT, TOOL_DEFS } from '@/lib/drawing/tools';
 import ColorPicker from './ColorPicker';
+import TextAlignGrid from './TextAlignGrid';
 import { LineSample } from './icons';
 
 interface DrawingSettingsDialogProps {
@@ -27,11 +28,13 @@ export default function DrawingSettingsDialog({ drawing, precision, onApply, onC
   const [tab, setTab] = useState<Tab>('style');
   const [draft, setDraft] = useState<DrawingItem | null>(drawing);
   const [colorOpen, setColorOpen] = useState(false);
+  const [textColorOpen, setTextColorOpen] = useState(false);
 
   useEffect(() => {
     setDraft(drawing ? { ...drawing, points: drawing.points.map(p => ({ ...p })) } : null);
     setTab('style');
     setColorOpen(false);
+    setTextColorOpen(false);
   }, [drawing]);
 
   useEffect(() => {
@@ -45,6 +48,7 @@ export default function DrawingSettingsDialog({ drawing, precision, onApply, onC
 
   if (!drawing || !draft) return null;
   const def = TOOL_DEFS[draft.type];
+  const onShape = !!SHAPE_TEXT[draft.type];
   const set = (patch: Partial<DrawingItem>) => setDraft(d => (d ? { ...d, ...patch } : d));
   const setPoint = (i: number, patch: Partial<DrawingPoint>) =>
     setDraft(d => (d ? { ...d, points: d.points.map((p, j) => (j === i ? { ...p, ...patch } : p)) } : d));
@@ -56,12 +60,22 @@ export default function DrawingSettingsDialog({ drawing, precision, onApply, onC
       fillOpacity: draft.fillOpacity,
       text: draft.text,
       fontSize: draft.fontSize,
+      ...(onShape
+        ? {
+            text: draft.text?.trim() ? draft.text.replace(/\s+$/, '') : '',
+            textColor: draft.textColor,
+            bold: draft.bold,
+            italic: draft.italic,
+            hAlign: draft.hAlign,
+            vAlign: draft.vAlign,
+          }
+        : {}),
       points: draft.points.map(p => ({ time: p.time, price: p.price })),
     });
   const color = draft.color || '#2962ff';
   const tabs: [Tab, string][] = [
     ['style', 'Style'],
-    ...(def?.text ? ([['text', 'Text']] as [Tab, string][]) : []),
+    ...(def?.text || onShape ? ([['text', 'Text']] as [Tab, string][]) : []),
     ...(draft.type !== 'brush' && draft.type !== 'highlighter' ? ([['coords', 'Coordinates']] as [Tab, string][]) : []),
   ];
 
@@ -136,8 +150,17 @@ export default function DrawingSettingsDialog({ drawing, precision, onApply, onC
           {tab === 'text' && (
             <>
               <div className="tv-settings-row">
-                <span>Font size</span>
+                <span>{onShape ? 'Font' : 'Font size'}</span>
                 <div className="tv-settings-ctrls">
+                  {onShape && (
+                    <button
+                      type="button"
+                      className="tv-color-btn"
+                      title="Text color"
+                      style={{ background: draft.textColor || color }}
+                      onClick={() => setTextColorOpen(o => !o)}
+                    />
+                  )}
                   <select value={draft.fontSize || (draft.type === 'callout' ? 13 : 14)} onChange={e => set({ fontSize: Number(e.target.value) })}>
                     {[10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 40].map(s => (
                       <option key={s} value={s}>
@@ -145,9 +168,42 @@ export default function DrawingSettingsDialog({ drawing, precision, onApply, onC
                       </option>
                     ))}
                   </select>
+                  {onShape && (
+                    <>
+                      <button
+                        type="button"
+                        className={`tv-font-btn ${draft.bold ? 'active' : ''}`}
+                        title="Bold"
+                        aria-pressed={!!draft.bold}
+                        onClick={() => set({ bold: !draft.bold })}
+                      >
+                        <b>B</b>
+                      </button>
+                      <button
+                        type="button"
+                        className={`tv-font-btn ${draft.italic ? 'active' : ''}`}
+                        title="Italic"
+                        aria-pressed={!!draft.italic}
+                        onClick={() => set({ italic: !draft.italic })}
+                      >
+                        <i>I</i>
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
-              <textarea className="tv-settings-text" value={draft.text || ''} rows={4} onChange={e => set({ text: e.target.value })} placeholder="Text" />
+              {onShape && textColorOpen && (
+                <div className="tv-settings-picker">
+                  <ColorPicker value={draft.textColor || color} onChange={c => set({ textColor: c })} />
+                </div>
+              )}
+              <textarea className="tv-settings-text" value={draft.text || ''} rows={4} onChange={e => set({ text: e.target.value })} placeholder={onShape ? 'Add text' : 'Text'} />
+              {onShape && (
+                <div className="tv-settings-row">
+                  <span>Text alignment</span>
+                  <TextAlignGrid type={draft.type} hAlign={draft.hAlign} vAlign={draft.vAlign} onChange={set} />
+                </div>
+              )}
             </>
           )}
 

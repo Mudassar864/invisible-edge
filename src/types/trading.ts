@@ -56,6 +56,10 @@ export interface DrawingPoint {
   y?: number | null;
 }
 
+export type TextHAlign = 'left' | 'center' | 'right';
+/** above / below sit outside a box; lines only use top / middle / bottom */
+export type TextVAlign = 'above' | 'top' | 'middle' | 'bottom' | 'below';
+
 export interface DrawingItem {
   id: string;
   type: string;
@@ -65,8 +69,14 @@ export interface DrawingItem {
   width?: number;
   dash?: 'solid' | 'dashed' | 'dotted';
   fillOpacity?: number;
-  /** text size in px for text / callout */
+  /** text size in px */
   fontSize?: number;
+  /** text written on a line or box: its own colour (else the drawing's), style and place */
+  textColor?: string;
+  bold?: boolean;
+  italic?: boolean;
+  hAlign?: TextHAlign;
+  vAlign?: TextVAlign;
   locked?: boolean;
   preview?: boolean;
 }

@@ -27,6 +27,18 @@ export const IconGrip = () => (
   </svg>
 );
 
+/** Three text lines pushed to one side */
+export const IconAlign = ({ h = 'center' }: { h?: 'left' | 'center' | 'right' }) => {
+  const x = (w: number) => (h === 'left' ? 3 : h === 'right' ? 15 - w : 9 - w / 2);
+  return (
+    <Svg>
+      {[12, 7, 10].map((w, i) => (
+        <path key={i} d={`M${x(w)} ${5 + i * 4}h${w}`} />
+      ))}
+    </Svg>
+  );
+};
+
 export const IconPencil = () => (
   <Svg>
     <path d="M11.5 3.5l3 3L6 15H3v-3z" />

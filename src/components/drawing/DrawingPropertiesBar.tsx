@@ -1,10 +1,12 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import type { DrawingItem } from '@/types/trading';
-import { TOOL_DEFS } from '@/lib/drawing/tools';
+import type { DrawingItem, TextHAlign, TextVAlign } from '@/types/trading';
+import { SHAPE_TEXT, TOOL_DEFS, defaultTextAlign } from '@/lib/drawing/tools';
 import ColorPicker from './ColorPicker';
+import TextAlignGrid from './TextAlignGrid';
 import {
+  IconAlign,
   IconBack,
   IconBucket,
   IconClone,
@@ -24,8 +26,14 @@ export interface DrawingStyle {
   width: number;
   dash: 'solid' | 'dashed' | 'dotted';
   fillOpacity: number;
-  /** text size in px (text / callout) */
+  /** text size in px */
   fontSize?: number;
+  /** text on lines and boxes */
+  textColor?: string;
+  bold?: boolean;
+  italic?: boolean;
+  hAlign?: TextHAlign;
+  vAlign?: TextVAlign;
 }
 
 interface DrawingPropertiesBarProps {
@@ -46,7 +54,7 @@ interface DrawingPropertiesBarProps {
   children?: React.ReactNode;
 }
 
-type Pop = 'color' | 'fill' | 'width' | 'style' | 'size' | 'more' | null;
+type Pop = 'color' | 'fill' | 'width' | 'style' | 'size' | 'text' | 'align' | 'more' | null;
 const FONT_SIZES = [10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 40];
 const POS_KEY = 'tv_props_bar_pos';
 
@@ -88,8 +96,8 @@ export default function DrawingPropertiesBar({
     const close = (e: PointerEvent) => {
       if (!barRef.current?.contains(e.target as Node)) setPop(null);
     };
-    window.addEventListener('pointerdown', close);
-    return () => window.removeEventListener('pointerdown', close);
+    window.addEventListener('pointerdown', close, true); // the chart stops presses on drawings
+    return () => window.removeEventListener('pointerdown', close, true);
   }, [pop]);
 
   useEffect(() => setPop(null), [drawing?.id]);
@@ -292,6 +300,88 @@ export default function DrawingPropertiesBar({
         </>
       )}
 
+      {SHAPE_TEXT[type] && (
+        <>
+          <div className="dfb-item">
+            <button
+              type="button"
+              className={`dfb-btn ${pop === 'text' ? 'open' : ''}`}
+              title="Text"
+              disabled={locked}
+              onClick={() => toggle('text')}
+            >
+              <IconText />
+              <span className="dfb-swatch" style={{ background: style.textColor }} />
+            </button>
+            {pop === 'text' && (
+              <div className="dfb-pop dfb-text">
+                <div className="dfb-text-row">
+                  {drawing && (
+                    <button
+                      type="button"
+                      className="dfb-text-edit"
+                      onClick={() => {
+                        setPop(null);
+                        onEditText();
+                      }}
+                    >
+                      {drawing.text ? 'Edit text' : 'Add text'}
+                    </button>
+                  )}
+                  <select
+                    title="Text size"
+                    aria-label="Text size"
+                    value={style.fontSize ?? 14}
+                    onChange={e => onStyleChange({ fontSize: Number(e.target.value) })}
+                  >
+                    {FONT_SIZES.map(s => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className={style.bold ? 'active' : ''}
+                    title="Bold"
+                    aria-pressed={!!style.bold}
+                    onClick={() => onStyleChange({ bold: !style.bold })}
+                  >
+                    <b>B</b>
+                  </button>
+                  <button
+                    type="button"
+                    className={style.italic ? 'active' : ''}
+                    title="Italic"
+                    aria-pressed={!!style.italic}
+                    onClick={() => onStyleChange({ italic: !style.italic })}
+                  >
+                    <i>I</i>
+                  </button>
+                </div>
+                <ColorPicker value={style.textColor || style.color} onChange={c => onStyleChange({ textColor: c })} />
+              </div>
+            )}
+          </div>
+          <div className="dfb-item">
+            <button
+              type="button"
+              className={`dfb-btn ${pop === 'align' ? 'open' : ''}`}
+              title="Text alignment"
+              disabled={locked}
+              onClick={() => toggle('align')}
+            >
+              <IconAlign h={style.hAlign ?? defaultTextAlign(type).hAlign} />
+            </button>
+            {pop === 'align' && (
+              <div className="dfb-pop">
+                <TextAlignGrid type={type} hAlign={style.hAlign} vAlign={style.vAlign} onChange={onStyleChange} />
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
       {children}
 
       {drawing && (
@@ -302,7 +392,7 @@ export default function DrawingPropertiesBar({
               <IconText />
             </button>
           )}
-          <button type="button" className="dfb-btn" title="Settings" onClick={onSettings}>
+          <button type="button" className="dfb-btn" title="Settings" onClick={() => { setPop(null); onSettings(); }}>
             <IconGear />
           </button>
           <button type="button" className={`dfb-btn ${locked ? 'on' : ''}`} title={locked ? 'Unlock' : 'Lock'} onClick={onToggleLock}>

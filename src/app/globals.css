@@ -949,6 +949,60 @@ button.tf-btn.active {
   caret-color: currentColor;
   user-select: text;
 }
+/* Text typed on a line or box: turned and aligned like the text itself */
+.draw-text-inline.on-shape {
+  transform-origin: 0 0;
+  padding: 0;
+  background: transparent;
+}
+.text-align-grid {
+  display: grid;
+  grid-template-columns: auto repeat(3, 32px);
+  gap: 3px;
+  align-items: center;
+  font-size: 12px;
+}
+.text-align-grid > span {
+  color: var(--text-muted);
+  padding-right: 10px;
+}
+.text-align-grid button,
+.dfb-text-row button,
+.tv-font-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 32px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 13px;
+}
+.text-align-grid button:hover,
+.dfb-text-row button:hover,
+.tv-font-btn:hover {
+  background: var(--bg-hover);
+}
+.text-align-grid button.active,
+.dfb-text-row button.active,
+.tv-font-btn.active {
+  background: rgba(41, 98, 255, 0.18);
+  border-color: #2962ff;
+  color: var(--text-heading);
+}
+.dfb-text-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.dfb-text-row .dfb-text-edit {
+  flex: 1;
+  padding: 0 10px;
+  white-space: nowrap;
+}
 .draw-text-inline.callout {
   border-radius: 3px;
   outline-color: rgba(255, 255, 255, 0.5);

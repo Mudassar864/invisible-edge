@@ -63,7 +63,27 @@ export type Prim =
       font?: string;
       /** extra px padding */
       pad?: number;
+    }
+  | {
+      /** text written on a line or box, turned to follow the line */
+      k: 'text';
+      /** pivot on screen, and the text's angle around it (radians) */
+      x: number;
+      y: number;
+      angle: number;
+      /** which part of the text block sits on the pivot: 0 = left / top, 1 = right / bottom */
+      ax: number;
+      ay: number;
+      text: string;
+      font: string;
+      fg: string;
+      /** break the drawing's line around the text */
+      cut?: boolean;
+      /** the "+ Add text" prompt, not real text */
+      prompt?: boolean;
     };
+
+export type TextPrim = Extract<Prim, { k: 'text' }>;
 
 export interface Layout {
   prims: Prim[];
@@ -104,6 +124,28 @@ export function labelBox(ctx: CanvasRenderingContext2D, l: Extract<Prim, { k: 'l
   const h = lines.length * lineH + (l.bg ? 4 : 0);
   const x = l.anchor === 'center' ? l.x - w / 2 : l.anchor === 'right' ? l.x - w : l.x;
   return { x, y: l.y, w, h, pad, lineH, lines };
+}
+
+/** Text block of a 'text' primitive, in coordinates turned with it around its pivot */
+export function textBlock(ctx: CanvasRenderingContext2D, t: TextPrim) {
+  ctx.save();
+  ctx.font = t.font;
+  const lines = t.text.split('\n');
+  const w = Math.max(...lines.map(l => ctx.measureText(l).width));
+  ctx.restore();
+  const lineH = Math.round(Number(/(\d+(?:\.\d+)?)px/.exec(t.font)?.[1] || 14) * 1.35);
+  const h = lines.length * lineH;
+  return { x: -w * t.ax, y: -h * t.ay, w, h, lineH, lines };
+}
+
+/** Whether a point is on a 'text' primitive */
+export function hitText(ctx: CanvasRenderingContext2D, t: TextPrim, x: number, y: number, tol = 3): boolean {
+  const b = textBlock(ctx, t);
+  const dx = x - t.x;
+  const dy = y - t.y;
+  const lx = dx * Math.cos(t.angle) + dy * Math.sin(t.angle);
+  const ly = dy * Math.cos(t.angle) - dx * Math.sin(t.angle);
+  return lx >= b.x - tol && lx <= b.x + b.w + tol && ly >= b.y - tol && ly <= b.y + b.h + tol;
 }
 
 /** Whether a layout is under the pointer (tolerance in px) */
@@ -157,6 +199,9 @@ export function hitLayout(
         if (x >= b.x - 2 && x <= b.x + b.w + 2 && y >= b.y - 2 && y <= b.y + b.h + 2) return true;
         break;
       }
+      case 'text':
+        if (hitText(ctx, pr, x, y)) return true;
+        break;
     }
   }
   return false;
@@ -190,8 +235,29 @@ export function paintLayout(
   }
 ) {
   const baseDash = style.preview ? [5, 4] : style.dash === 'dashed' ? [7, 5] : style.dash === 'dotted' ? [2, 4] : [];
+  // Text in the middle of a line leaves a gap in it
+  const gap = layout.prims.find((pr): pr is TextPrim => pr.k === 'text' && !!pr.cut);
+  const gapBox = gap && textBlock(ctx, gap);
   for (const pr of layout.prims) {
     ctx.save();
+    if (gap && gapBox && pr.k === 'seg') {
+      const cos = Math.cos(gap.angle);
+      const sin = Math.sin(gap.angle);
+      const x1 = gapBox.x - 6;
+      const x2 = gapBox.x + gapBox.w + 6;
+      const y1 = gapBox.y;
+      const y2 = gapBox.y + gapBox.h;
+      ctx.beginPath();
+      ctx.rect(-1e5, -1e5, 2e5, 2e5);
+      [[x1, y1], [x2, y1], [x2, y2], [x1, y2]].forEach(([lx, ly], i) => {
+        const px = gap.x + lx * cos - ly * sin;
+        const py = gap.y + lx * sin + ly * cos;
+        if (i) ctx.lineTo(px, py);
+        else ctx.moveTo(px, py);
+      });
+      ctx.closePath();
+      ctx.clip('evenodd');
+    }
     ctx.strokeStyle = style.color;
     ctx.fillStyle = style.color;
     ctx.lineWidth = style.width;
@@ -275,6 +341,19 @@ export function paintLayout(
         }
         ctx.fillStyle = pr.fg || style.color;
         b.lines.forEach((t, i) => ctx.fillText(t, b.x + b.pad, b.y + (pr.bg ? 3 : 0) + i * b.lineH));
+        break;
+      }
+      case 'text': {
+        const b = textBlock(ctx, pr);
+        ctx.setLineDash([]);
+        ctx.font = pr.font;
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = pr.fg;
+        ctx.translate(pr.x, pr.y);
+        ctx.rotate(pr.angle);
+        // Lines of the block line up on the same side as the block itself
+        ctx.textAlign = pr.ax === 0 ? 'left' : pr.ax === 1 ? 'right' : 'center';
+        b.lines.forEach((t, i) => ctx.fillText(t, 0, b.y + (i + 0.5) * b.lineH));
         break;
       }
     }
